@@ -26,10 +26,14 @@ class SystemTests(unittest.TestCase):
         self.assertEqual(code, 2 if failure else 0, err.getvalue())
         return json.loads(err.getvalue() if failure else output.getvalue())
 
-    def test_aliases(self):
-        for args in (['check'], ['recall','Indexer']):
-            self.assertEqual(cli.parser().parse_args(args).action,
-                             cli.parser().parse_args(['issue', *args]).action)
+    def test_removed_commands_and_incomplete_create(self):
+        for args in (['check'], ['recall', 'Indexer'], ['issue', 'history', 'TRA-1'],
+                     ['issue', 'assign', 'TRA-1', '--to', 'agent'],
+                     ['issue', 'ask', 'TRA-1', '--actor', 'a', '--body', 'q'],
+                     ['issue', 'answer', 'TRA-1', '--actor', 'a', '--body', 'a', '--question', 'e1'],
+                     ['issue', 'create', '--type', 'Bug']):
+            with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                cli.parser().parse_args(args)
 
     def test_policy_is_read_only(self):
         with patch('sys.stdin', io.StringIO('{}')), patch('subprocess.run') as call:

@@ -109,14 +109,19 @@ def append(a, ticket, events, versions):
     elif kind == 'link':
         text = db.encode(dict(relation=a.relation, target=a.target, remove=a.remove))
         summary = text
+    elif a.ask is not None:
+        kind = 'ask'
+        text = summary = required(a.ask, '问题不能为空')
     else:
         text = summary = required(a.body, '正文不能为空')
+        if a.reply is not None:
+            kind = 'answer'
+            reply = required(a.reply, '请指定问题 record_id')
     if kind == 'answer':
-        questions = [e for e in events if e['record_id'] == a.question and
+        questions = [e for e in events if e['record_id'] == reply and
                      (e['动态摘要'] or '').startswith('[ask] ')]
         if not questions:
-            raise ValueError('问题必须属于该工单，使用 history 中的问题 record_id')
-        reply = a.question
+            raise ValueError('问题必须属于该工单，使用 show --history 中的问题 record_id')
         if any(e['上级评论 ID'] == reply and (e['动态摘要'] or '').startswith('[answer] ') for e in events):
             raise ValueError('该问题已回答')
     actor = required(a.actor, '请用 --actor 标明实际记录人或 Agent 名称')
@@ -162,6 +167,9 @@ def execute(a):
         return new_issue(a, rows, rev)
     ticket = locate(rows, required(a.id, '请提供工单编号或 --file'))
     if op == 'show':
+        if a.history:
+            events, _ = recall.feishu(db.EVENTS, db.FIELDS[db.EVENTS])
+            return dict(ticket, history=history(ticket, events))
         return ticket
     if op == 'validate':
         templates.validate(ticket['标题'] + '\n' + (ticket['正文'] or ''), a.type, legacy=True)
@@ -172,7 +180,7 @@ def execute(a):
         return result
     if op == 'status' and not a.set:
         return ticket['状态']
-    if ticket['已归档'] and op != 'history':
+    if ticket['已归档']:
         raise ValueError('已归档工单只读')
     fields = {}
     versions = [rev, db.digest(ticket)]
@@ -187,6 +195,8 @@ def execute(a):
             fields['优先级'] = [a.priority]
         if a.artifact:
             fields['代码产物'] = a.artifact
+        if a.owner is not None:
+            fields['负责人'] = required(a.owner, '负责人不能为空')
         if not fields:
             raise ValueError('没有指定更新内容')
     elif op == 'status':
@@ -196,8 +206,6 @@ def execute(a):
         if a.set == 'Done':
             raise ValueError('V1 不代替独立评审：请评审通过后在飞书关单')
         fields['状态'] = [a.set]
-    elif op == 'assign':
-        fields['负责人'] = required(a.to, '负责人不能为空')
     elif op == 'link' and a.relation == 'parent':
         if a.remove and ticket['父工单'] != a.target:
             raise ValueError('父工单不匹配')
@@ -207,8 +215,6 @@ def execute(a):
     else:
         events, evrev = recall.feishu(db.EVENTS, db.FIELDS[db.EVENTS])
         linked = history(ticket, events)
-        if op == 'history':
-            return linked
         return append(a, ticket, linked, [rev, evrev, db.digest(linked)])
     if all(ticket[k] == v for k, v in fields.items()):
         return {'unchanged': True}

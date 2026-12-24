@@ -1,6 +1,6 @@
 # RSI CLI v1.1
 
-命令行工单工具，Python 3.11+、PyYAML；在线查询还需已授权的 lark-cli 用户身份。立刻使用 bin/rsi，或通过 pyproject.toml 安装。只读模板不依赖飞书、项目目录或模型。面向 1202 的三个入口：issue 管理工单，workspace 准备独立 IFB，verify 做规则决策和 Base 回归。旧的 rsi check / rsi recall 仍可用。
+命令行工单工具，Python 3.11+、PyYAML；在线查询还需已授权的 lark-cli 用户身份。立刻使用 bin/rsi，或通过 pyproject.toml 安装。只读模板不依赖飞书、项目目录或模型。面向 1202 的三个入口：issue 管理工单，workspace 准备独立 IFB，verify 做规则决策和 Base 回归。
 
 ## 工作流
 
@@ -24,20 +24,20 @@
 - 所有命令支持 --json，写操作默认只输出预览；获得授权后，原命令去掉 --dry-run，追加 --apply PREVIEW_KEY（用预览返回的 preview_key 替换）。参数或表版本发生变化须重新预览。预览键用于防误操作，不是身份授权。使用当前 lark-cli 用户的权限；--actor 仅记录执行者，不冒充系统创建人。
 - 写前只读查表，默认 Recall 查标题、动态与历史 Lane。--repo 加 --stage 显式选择代码仓；仅 --public-topic 查询白名单公共关键词。快照不完整（含超过单页上限）停止，不把失败当成无匹配。检索内容仅供参考。
 - 工单号和同标题防重；同一用户本地提交串行化，飞书不提供跨主机原子查重。多人协作需统一分配编号。写超时先查远端，不自动重试。动态按完整内容去重，有意重复用不同 --request-id。
-- 工单状态为 Todo、In Progress、Done、Canceled。新工单默认 Todo，CLI 将历史 Backlog 记录按 Todo 展示和筛选。人工评审后在飞书设置 Done。待确认、阻塞和评审用动态记录；不自动改变状态或唤醒 Agent。父子写父工单字段，其他关联是追加式动态。history 读取工单动态，并非飞书字段修改审计。
+- 工单状态为 Todo、In Progress、Done、Canceled。新工单默认 Todo，CLI 将历史 Backlog 记录按 Todo 展示和筛选。人工评审后在飞书设置 Done。待确认、阻塞和评审用动态记录；不自动改变状态或唤醒 Agent。父子写父工单字段，其他关联是追加式动态。show --history 在工单详情中追加 history 数组，按时间列出关联动态。
 
 ## 常用接口（写入示例均为预览）
 
     rsi issue list --status 'In Progress'
     rsi issue show TRA-169
     rsi issue status TRA-169 --set Todo
-    rsi issue assign TRA-169 --to feat-prefill
+    rsi issue update TRA-169 --owner feat-prefill
     rsi issue update TRA-169 --priority High
     rsi issue link TRA-169 TRA-160 --relation parent
     rsi issue comment TRA-169 --body '说明' --actor cheif
-    rsi issue ask TRA-169 --body '需要确认的问题' --actor cheif
-    rsi issue history TRA-169 --json
-    rsi issue answer TRA-169 --question recXXX --body '答复' --actor owner
+    rsi issue comment TRA-169 --ask '需要确认的问题' --actor cheif
+    rsi issue show TRA-169 --history --json
+    rsi issue comment TRA-169 --reply recXXX --body '答复' --actor owner
     rsi issue report TRA-169 --file report.json --actor cheif
 
 report 示例：{"result":"progress","summary":"已完成基线核对"}。result 还可填 blocked、pass、fail、review；后三者须包含文本字段 baseline、candidate、run_id 和 evidence。报告不构成批准。

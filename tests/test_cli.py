@@ -63,7 +63,7 @@ class TestCLI(unittest.TestCase):
     def test_templates(self):
         self.assertEqual(len(self.invoke('issue','template','--list')), 8)
         for kind in templates.TYPES:
-            self.assertEqual(self.invoke('issue','create','--type',kind), templates.render(kind))
+            self.assertEqual(self.invoke('issue','template',kind), templates.render(kind))
             self.file.write_text(example(kind))
             self.invoke('issue','validate','--file',str(self.file),'--type',kind)
             self.file.write_text(example(kind).replace(templates.TYPES[kind]['required'][0]+'：','X：'))
@@ -71,12 +71,12 @@ class TestCLI(unittest.TestCase):
         self.assertFalse(self.writes)
 
     def test_read(self):
-        self.invoke('check')
+        self.invoke('issue','check')
         self.assertEqual(self.invoke('issue','show','TRA-1')['标题'], '旧工单')
-        self.assertEqual(self.invoke('issue','history','TRA-1'), [])
+        self.assertEqual(self.invoke('issue','show','TRA-1','--history')['history'], [])
         self.assertEqual(self.invoke('issue','status','TRA-1'), ['Todo'])
         self.assertEqual(len(self.invoke('issue','list','--query','旧')), 1)
-        self.assertEqual(self.invoke('recall','子工单')['issues'][0]['id'],'TRA-2')
+        self.assertEqual(self.invoke('issue','recall','子工单')['issues'][0]['id'],'TRA-2')
         self.invoke('issue','validate','TRA-1',error=True)
         self.assertFalse(self.writes)
 
@@ -117,10 +117,10 @@ class TestCLI(unittest.TestCase):
     def test_category_does_not_change_identity(self):
         title = '[Performance][Prefill][算子优化] 示例测试'
         self.rows[0]['标题'] = title.replace('[算子优化]', '')
-        result = self.invoke('recall', title)
+        result = self.invoke('issue','recall', title)
         self.assertEqual(result['terms'], ['示例测试'])
         self.assertIn('same_title', result['issues'][0]['reasons'])
-        self.invoke('recall', title, '--stage', 'decode', error=True)
+        self.invoke('issue','recall', title, '--stage', 'decode', error=True)
         result = self.invoke('issue','create','--file',str(self.file),'--id','TRA-3',error=True)
         self.assertIn('已存在', result['error'])
 
@@ -139,7 +139,7 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(len(self.writes),1)
 
     def test_preview_stale(self):
-        args=['issue','assign','TRA-1','--to','agent']
+        args=['issue','update','TRA-1','--owner','agent']
         plan = self.invoke(*args,'--dry-run')
         self.rev+=1
         self.invoke(*args,'--apply',plan['preview_key'],error=True)
@@ -147,25 +147,39 @@ class TestCLI(unittest.TestCase):
 
     def test_update(self):
         args=['issue','update','TRA-1','--file',str(self.file)]
-        plan=self.invoke(*args)
-        self.invoke(*args,'--apply',plan['preview_key'])
+        plan = self.invoke(*args, '--owner', 'agent')
+        self.assertEqual(plan['plan']['fields']['负责人'], 'agent')
+        self.invoke(*args, '--owner', 'agent', '--apply', plan['preview_key'])
         self.assertEqual(self.writes[0][1][:2],('--record-id','r1'))
         self.invoke('issue','status','TRA-1','--set','In Progress')
         self.invoke('issue','status','TRA-1','--set','Done',error=True)
 
     def test_events(self):
-        data=['TRA-1','--actor','demo','--body','test']
-        self.invoke('issue','comment',*data)
-        plan=self.invoke('issue','ask',*data)
-        self.invoke('issue','ask',*data,'--apply',plan['preview_key'])
-        self.assertEqual(self.writes[0][0],db.EVENTS)
-        event=dict(plan['plan']['fields'],record_id='e1',发生时间='2026-12-01')
+        args = ['issue', 'comment', 'TRA-1', '--actor', 'demo']
+        comment = self.invoke(*args, '--body', 'test')
+        self.assertEqual(comment['plan']['fields']['动态摘要'], '[comment] test')
+        ask = [*args, '--ask', 'test']
+        plan = self.invoke(*ask)
+        self.invoke(*ask, '--apply', plan['preview_key'])
+        self.assertEqual(self.writes[0][0], db.EVENTS)
+        event = dict(plan['plan']['fields'], record_id='e1', 发生时间='2026-12-01')
+        self.assertEqual(event['动态摘要'], '[ask] test')
         event['上级评论 ID'] = None
         self.events.append(event)
-        self.assertTrue(self.invoke('issue','ask',*data)['duplicate'])
-        self.invoke('issue','answer',*data,'--question','e2',error=True)
-        self.invoke('issue','answer',*data,'--question','e1')
-        self.assertEqual(len(self.writes),1)
+        self.assertTrue(self.invoke(*ask)['duplicate'])
+        self.invoke(*ask, '--reply', 'e1', error=True)
+        self.invoke(*args, '--body', 'answer', '--reply', 'e2', error=True)
+        reply = [*args, '--body', 'answer', '--reply', 'e1']
+        answer = self.invoke(*reply)['plan']['fields']
+        self.assertEqual(answer['动态摘要'], '[answer] answer')
+        self.assertEqual(answer['上级评论 ID'], 'e1')
+        self.events.insert(0, dict(answer, record_id='e2', 发生时间='2026-12-02'))
+        self.invoke(*reply, error=True)
+        self.rows[0]['已归档'] = True
+        ticket = self.invoke('issue', 'show', 'TRA-1', '--history')
+        self.assertEqual(ticket['工单编号'], 'TRA-1')
+        self.assertEqual([e['record_id'] for e in ticket['history']], ['e1', 'e2'])
+        self.assertEqual(len(self.writes), 1)
 
     def test_links(self):
         args=['issue','link','TRA-1','TRA-2','--relation']
