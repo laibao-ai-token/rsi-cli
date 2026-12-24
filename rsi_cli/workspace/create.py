@@ -5,6 +5,7 @@ import re
 import subprocess
 
 from ..paths import stage_repo
+from .install_ifb import install_ifb
 
 CORE = ('adapter-das', 'vllm-hcu')
 KERNELS = ('DeepEP', 'deepgemm', 'flashmla', 'lightop')
@@ -74,12 +75,11 @@ def execute(a):
     plan = create_plan(a)
     if not a.apply:
         return plan
+    lane_path = Path(plan['lane_dir'])
     try:
         for cmd in plan['commands']:
             subprocess.run(cmd, check=True, text=True, capture_output=True)
-        from .commands import init_ifb
-        init_ifb_args = type('Args', (), dict(root=a.root, stage=a.stage, lane=a.lane, apply=True))()
-        plan['ifb'] = init_ifb(init_ifb_args)
+        plan['ifb'] = install_ifb(a.root.resolve(strict=True), a.stage, lane_path / 'workspace/ifb', apply=True)
     except (subprocess.CalledProcessError, ValueError) as exc:
         detail = getattr(exc, 'stderr', None) or str(exc)
         raise ValueError(f'创建失败，保留现场以便核对：{detail.strip()[:400]}')
@@ -87,7 +87,6 @@ def execute(a):
     manifest['lane_dir'] = str(plan['lane_dir'])
     manifest['git_worktrees'] = sorted(plan['worktrees'])
     manifest['rsibox'] = plan['rsibox']
-    lane_path = Path(plan['lane_dir'])
     (lane_path / 'workspace' / 'rsibox.path').write_text(plan['rsibox']['path'] + '\n')
     (lane_path / 'workspace' / 'lane.json').write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + '\n')

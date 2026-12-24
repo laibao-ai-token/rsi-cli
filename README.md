@@ -56,11 +56,10 @@ report 示例：{"result":"progress","summary":"已完成基线核对"}。result
     rsi workspace create prefill TRA-177 --dry-run
     rsi workspace create prefill TRA-177 --kernel lightop --apply
     rsi workspace list
-    rsi workspace init-ifb prefill TRA-177 --dry-run
 
 create 为 adapter-das 和 vllm-hcu 创建独立 Worktree（分支 rsi/<p|d>-<lane>，起点 rsi/base），算子仓按需用 --kernel 追加。Base、Prefill、Decode 和 Lane 共享 worktrees_rsi/rsi/tools/rsibox。Lane 在 workspace/rsibox.path 记录路径，在 workspace/lane.json 记录创建时的提交。IFB 优先使用显式 RSIPOD_ROOT，其次读取 Lane 的路径，默认使用共享工具。DP 热更新由 Decode 启动脚本显式开启。
 
-在 base/ 下准备 rsi/base 六仓和 rsi/tools/rsibox 后，执行 rsi workspace init-ifb base --apply 初始化双侧 IFB 和空的 feat/<stage>/lanes/。create 从 Base 仓派生 Lane，复制对应侧 IFB 和专家映射。rocBLAS 默认使用镜像配置。create 和 init-ifb 默认预览，传 --apply 才写入，拒绝覆盖已有目标。
+init 自动安装 Base 的 P/D 测试脚本。create 优先从 Base 复制对应侧的 IFB 文件，Base 缺少整个 IFB 目录时使用 CLI 内置模板。Prefill 还会复制专家映射。rocBLAS 默认使用镜像配置。create 默认预览，传 --apply 才写入，拒绝覆盖已有 Lane。
 
 ## 验证
 

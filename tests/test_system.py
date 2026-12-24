@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from rsi_cli import cli
+from rsi_cli.workspace.install_ifb import install_ifb
 
 
 class SystemTests(unittest.TestCase):
@@ -35,32 +36,8 @@ class SystemTests(unittest.TestCase):
             self.assertEqual(self.run_cli('verify', 'gate')['action'], 'manual_review')
             call.assert_not_called()
 
-    def test_ifb_preview_copy_and_conflict(self):
-        for stage in ('prefill','decode'):
-            side = stage[0]
-            src = self.root / 'feat' / stage / 'workspace/ifb'
-            (src / side).mkdir(parents=True)
-            for f in ('runtime.sh', f'{side}/bench_{side}.sh', f'{side}/serve_{side}.sh', f'{side}/test.py'):
-                (src / f).write_text('test')
-            if side == 'p':
-                assets = src / 'assets/prof_p'
-                lib = assets / 'dpsk-v41-dp8ep8-lib'
-                lib.mkdir(parents=True)
-                (lib / 'x').write_text('fake')
-                (assets / 'test.json').write_text('{}')
-            opts = ['workspace','init-ifb',stage,'TRA-1','--root',str(self.root)]
-            dest = Path(self.run_cli(*opts)['target'])
-            self.assertFalse(dest.exists())
-            self.run_cli(*opts,'--apply')
-            self.assertTrue((dest / 'runtime.sh').is_file())
-            links = [f for f in dest.rglob('*') if f.is_symlink()]
-            self.assertEqual(links, [])
-            self.assertNotIn('ROCBLAS_TENSILE_LIBPATH', (dest / side / f'serve_{side}.sh').read_text())
-            self.run_cli(*opts,'--apply',failure=True)
-            self.assertTrue(self.run_cli('workspace','list','--root',str(self.root))[stage][0]['ifb'])
-
-    def test_ifb_reject_escape(self):
-        self.run_cli('workspace','init-ifb','decode','../escape','--root',str(self.root),failure=True)
+    def test_create_reject_escape(self):
+        self.run_cli('workspace', 'create', 'decode', '../escape', '--root', str(self.root), failure=True)
 
     def test_base_default_cannot_submit(self):
         runner = self.root/'rsi/tools/test_run_docker/test.sh'
@@ -86,7 +63,7 @@ class CreateTests(unittest.TestCase):
             (repo / 'f').write_text('x')
             run('add', 'f')
             run('-c', 'user.email=t@t', '-c', 'user.name=test', 'commit', '-qm', 'init')
-        self.run_cli('workspace', 'init-ifb', 'base', '--root', str(self.root), '--apply')
+        install_ifb(self.root, 'base', self.root / 'base/workspace/ifb', apply=True)
 
     def run_cli(self, *args, failure=False):
         out, err = io.StringIO(), io.StringIO()
@@ -94,6 +71,21 @@ class CreateTests(unittest.TestCase):
             code = cli.main([*args, '--json'])
         self.assertEqual(code, 2 if failure else 0, err.getvalue())
         return json.loads(err.getvalue() if failure else out.getvalue())
+
+    def test_create_installs_lane_ifb(self):
+        for stage in ('prefill', 'decode'):
+            side = stage[0]
+            opts = ['workspace', 'create', stage, 'TRA-1', '--root', str(self.root)]
+            dest = Path(self.run_cli(*opts)['lane_dir']) / 'workspace/ifb'
+            self.assertFalse(dest.exists())
+            result = self.run_cli(*opts, '--apply')
+            self.assertEqual(result['ifb']['source'], str(self.root / 'base/workspace/ifb'))
+            self.assertTrue((dest / 'runtime.sh').is_file())
+            self.assertTrue((dest / side / f'bench_{side}.sh').is_file())
+            self.assertFalse(any(f.is_symlink() for f in dest.rglob('*')))
+            self.assertNotIn('ROCBLAS_TENSILE_LIBPATH', (dest / side / f'serve_{side}.sh').read_text())
+            self.run_cli(*opts, '--apply', failure=True)
+            self.assertTrue(self.run_cli('workspace', 'list', '--root', str(self.root))[stage][0]['ifb'])
 
     def test_create_shared_rsibox(self):
         shared = self.root / 'rsi/tools/rsibox'

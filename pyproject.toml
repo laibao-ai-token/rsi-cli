@@ -19,7 +19,7 @@ namespaces = false
 "rsi_cli.issue" = ["templates/*.md", "templates/*.yaml"]
 "rsi_cli.workspace" = [
     "baseline.yaml",
-    "init_base.sh", "init_lane.sh", "ifb/runtime.sh",
+    "ifb/runtime.sh",
     "ifb/p/bench_p.sh", "ifb/p/serve_p.sh", "ifb/p/bench_prefix90.py", "ifb/p/rsipod_trial.py",
     "ifb/assets/prof_p/P_static64.ds2.c5.vllm.json",
     "ifb/d/bench_d.sh", "ifb/d/serve_d.sh", "ifb/d/decode_suite.py", "ifb/d/decode_trace.py",
