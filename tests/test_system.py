@@ -43,14 +43,9 @@ class SystemTests(unittest.TestCase):
     def test_create_reject_escape(self):
         self.run_cli('workspace', 'create', 'decode', '../escape', '--root', str(self.root), failure=True)
 
-    def test_base_default_cannot_submit(self):
-        runner = self.root/'rsi/tools/test_run_docker/test.sh'
-        runner.parent.mkdir(parents=True)
-        runner.write_text("printf '{\"action\":\"%s\"}' \"$3\"")
-        for stage in ('p','d','pd'):
-            args = ['verify','base',stage,'--root',str(self.root)]
-            self.assertEqual(self.run_cli(*args)['action'],'--dry-run')
-            self.assertEqual(self.run_cli(*args,'--check')['action'],'--check')
+    def test_legacy_base_command_removed(self):
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cli.parser().parse_args(['verify', 'base', 'p'])
 
 
 class CreateTests(unittest.TestCase):

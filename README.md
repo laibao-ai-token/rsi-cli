@@ -68,9 +68,8 @@ init 自动安装 Base 的 P/D 测试脚本。create 优先从 Base 复制对应
     rsi verify run --dir verify/batch1 --plan plan.yaml --dry-run
     rsi verify status --dir verify/batch1
     rsi verify gate --file ticket.json
-    rsi verify base p --dry-run
 
-init 在 worktrees_rsi/verify/<batch>/ 创建独立 Worktree 和命名分支 rsi/verify-p|d-<batch>，复制 IFB 并记录资产哈希。run 读 plan.yaml（Prefill 默认加载 presets/prefill.yaml 双场景与合同），支持 --detach 脱离会话和 --resume 幂等续跑；每条候选独立写入 runs/<lane>/result.json，保留项以 Git commit trailer Verify-Lane 为单一事实源。gate 仅负责候选产出后的 dev_gain / bench / acc 验收决策，不处理建单查重。Base 测试由 worktrees_rsi/rsi/tools/test_run_docker/test.sh 负责，默认预览。--check 只检查本地脚本。实际运行需要宿主机配置和明确的 --run 容器名，将重启该容器。结果写入 base/workspace/verification/test_run_docker/<批次>/，详见工具目录 README.md。
+init 仅供 greedy 路线使用，在 worktrees_rsi/verify/<batch>/ 创建独立 Worktree 和命名分支 rsi/verify-p|d-<batch>，复制 IFB 并记录资产哈希。isolated 路线直接读取已有 Lane。run 读 plan.yaml（Prefill 默认加载 presets/prefill.yaml 双场景与合同），支持 --detach 脱离会话和 --resume 幂等续跑；每条候选独立写入 runs/<lane>/result.json，保留项以 Git commit trailer Verify-Lane 为单一事实源。gate 仅负责候选产出后的 dev_gain / bench / acc 验收决策，不处理建单查重。
 
 ### Prefill 与 Decode 验证模式
 
