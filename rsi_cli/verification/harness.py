@@ -230,7 +230,7 @@ def _decode_results(directory, plan):
     return results
 
 
-def _default_exec_trial(verify_dir, plan, label, env_map, add_cfg):
+def _default_exec_trial(verify_dir, plan, label, env_map, add_cfg, source_dir=None):
     target = plan['target']
     gate = plan['gate']
     node = target['node']
@@ -238,11 +238,12 @@ def _default_exec_trial(verify_dir, plan, label, env_map, add_cfg):
     is_prefill = plan['stage'] == 'prefill'
     hot = target['backend'] == 'hot'
     merged_env = dict(env_map)
-    merged_env.update(container_git_env(verify_dir))
+    source_dir = Path(source_dir or verify_dir).resolve()
+    merged_env.update(container_git_env(source_dir))
     if is_prefill:
-        suite = prefill.trial_args(verify_dir, plan)
+        suite = prefill.trial_args(verify_dir, plan, source_dir)
     else:
-        suite = ['bash', str(Path(verify_dir) / 'workspace/ifb/d/bench_d.sh'), 'bench_d']
+        suite = ['bash', str(source_dir / 'workspace/ifb/d/bench_d.sh'), 'bench_d']
         merged_env['IFB_DECODE_SCENARIOS'] = json.dumps(_decode_cases(plan['scenarios']))
     cfg_path = Path(verify_dir) / 'runs/_configs' / label / 'additional_config.json'
     write_json_atomic(cfg_path, add_cfg)

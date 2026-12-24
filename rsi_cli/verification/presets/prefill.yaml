@@ -42,7 +42,7 @@ scenarios:
       max_cache_hit_pct: 0.0
 
 gate:
-  strategy: greedy
+  strategy: isolated
   metric: rps
   higher_is_better: true
   min_gain_pct: 1.0

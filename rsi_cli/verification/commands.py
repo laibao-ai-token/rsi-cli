@@ -6,6 +6,7 @@ import sys
 
 from ..paths import ROOT, TOOLS
 from .harness import check_env, run_queue
+from .isolated import run_isolated
 from .routing import gate
 from .unit import KERNELS, STAGES, init_workspace, kept_lanes_from_git, load_manifest, write_json_atomic
 from .verdict import build_summary, load_plan, render_summary_md
@@ -34,11 +35,12 @@ def register(groups):
     p.add_argument('--max-vram-pct', type=int, default=5)
     p.set_defaults(handler=cmd_check_env)
 
-    p = commands.add_parser('run', help='执行贪心累加验证队列；默认预览')
+    p = commands.add_parser('run', help='执行隔离或串行累加验证；默认隔离')
     p.add_argument('--dir', type=Path, required=True)
     p.add_argument('--plan', type=Path, required=True)
     p.add_argument('--resume', action='store_true')
     p.add_argument('--backend', choices=('cold', 'hot'), help='冷启动或常驻 RSI Box 热更新')
+    p.add_argument('--strategy', choices=('isolated', 'greedy'), help='隔离或串行累加，默认 isolated')
     p.add_argument('--profile-after-perf', action='store_true',
                    help='Prefill 双场景正式性能全部完成后同服采样，默认只测性能')
     p.add_argument('--detach', action='store_true')
@@ -88,7 +90,8 @@ def cmd_check_env(a):
 
 
 def cmd_run(a):
-    plan = load_plan(a.plan, profile_after_perf=a.profile_after_perf, backend=a.backend)
+    plan = load_plan(a.plan, profile_after_perf=a.profile_after_perf, backend=a.backend,
+                     strategy=a.strategy)
     apply = bool(a.apply and not a.dry_run)
     if a.detach and apply:
         verify_dir = a.dir.resolve()
@@ -111,7 +114,9 @@ def cmd_run(a):
                                     cwd=Path(__file__).resolve().parents[2])
         pid_path.write_text(f'{proc.pid}\n', encoding='utf-8')
         return {'detached': True, 'pid': proc.pid, 'log': str(log_path), 'pid_file': str(pid_path)}
-    result = run_queue(a.dir, plan, resume=a.resume, apply=apply)
+    result = (run_isolated(a.dir, plan, resume=a.resume, apply=apply)
+              if plan['gate']['strategy'] == 'isolated'
+              else run_queue(a.dir, plan, resume=a.resume, apply=apply))
     if isinstance(result, dict) and result.get('stopped'):
         raise ValueError(json.dumps(result, ensure_ascii=False))
     return result
@@ -119,6 +124,11 @@ def cmd_run(a):
 
 def cmd_status(a):
     verify_dir = a.dir.resolve()
+    if not (verify_dir / 'verify.json').is_file():
+        summary = verify_dir / 'summary.json'
+        if not summary.is_file():
+            raise ValueError(f'缺少验证汇总：{summary}')
+        return json.loads(summary.read_text(encoding='utf-8'))
     manifest = load_manifest(verify_dir)
     base_map = {name: info['base'] for name, info in manifest['worktrees'].items()}
     kept = kept_lanes_from_git(verify_dir, manifest['repos'], base_map)

@@ -3,8 +3,8 @@ import json
 from pathlib import Path
 
 
-def trial_args(verify_dir, plan):
-    side = Path(verify_dir) / 'workspace/ifb/p'
+def trial_args(verify_dir, plan, source_dir=None):
+    side = Path(source_dir or verify_dir) / 'workspace/ifb/p'
     script = side / 'bench_p.sh'
     if (not script.is_file() or 'bench_p_suite)' not in script.read_text()
             or not (side / 'bench_prefix90.py').is_file()):

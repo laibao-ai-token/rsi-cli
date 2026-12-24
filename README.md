@@ -74,7 +74,7 @@ init 在 worktrees_rsi/verify/<batch>/ 创建独立 Worktree 和命名分支 rsi
 
 ### Prefill 与 Decode 验证模式
 
-`rsi verify run` 支持 `--backend cold|hot`，命令行优先于计划里的 `target.backend` 和顶层 `backend`。默认 cold。先用 `--dry-run` 检查计划，实际运行加 `--apply`。两个模式使用独立批次，避免混用基线。热更新批次使用新版 IFB，预装候选的隔离服务只在队列期间驻留，结束时释放。`--profile-after-perf` 使用 cold。
+`rsi verify run` 支持 `--strategy isolated|greedy` 和 `--backend cold|hot`。默认使用 isolated，直接读取 `feat/<stage>/lanes/TRA-*`，每个 Lane 都与同一份 Base 做 A/B 对比，验证过程不修改 Lane。需要把通过的候选逐个叠加时使用 `--strategy greedy`，该模式沿用独立 Verify 工作区。默认 backend 为 cold。先用 `--dry-run` 检查计划，实际运行加 `--apply`。两个策略使用独立批次，避免混用结果。`--profile-after-perf` 使用 cold。
 
 热更示例（Prefill 计划中的一个候选）
 

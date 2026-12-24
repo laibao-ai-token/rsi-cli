@@ -18,7 +18,7 @@ def load_preset(stage):
     return yaml.safe_load(path.read_text(encoding='utf-8'))
 
 
-def load_plan(plan_path, *, profile_after_perf=False, backend=None):
+def load_plan(plan_path, *, profile_after_perf=False, backend=None, strategy=None):
     raw = yaml.safe_load(Path(plan_path).read_text(encoding='utf-8'))
     if not isinstance(raw, dict):
         raise ValueError('plan 必须是 YAML/JSON 对象')
@@ -73,7 +73,9 @@ def load_plan(plan_path, *, profile_after_perf=False, backend=None):
     for key in ('metric', 'min_gain_pct', 'max_regress_pct', 'max_spread_pct'):
         if key not in gate:
             raise ValueError(f'plan.gate 缺少必填项：{key}')
-    gate.setdefault('strategy', 'greedy')
+    gate['strategy'] = strategy or gate.get('strategy', 'isolated')
+    if gate['strategy'] not in ('isolated', 'greedy'):
+        raise ValueError('plan.gate.strategy 必须为 isolated 或 greedy')
     gate.setdefault('higher_is_better', True)
     gate.setdefault('confirm_zone_min_pct', gate['max_regress_pct'])
     gate.setdefault('confirm_zone_max_pct', max(3.0, float(gate['min_gain_pct']) * 2))
