@@ -129,6 +129,7 @@ class TestCLI(unittest.TestCase):
         draft=self.invoke(*args)
         self.assertFalse(self.writes)
         self.assertNotIn('创建人',draft['plan']['fields'])
+        self.assertEqual(draft['plan']['fields']['状态'], ['Todo'])
         self.invoke(*args,'--apply',draft['preview_key'])
         self.assertEqual(len(self.writes),1)
         self.assertNotIn('--record-id',self.writes[0][1])

@@ -7,8 +7,7 @@ from types import SimpleNamespace
 from . import feishu as db, recall, templates
 
 TRANSITIONS = {
-    'Backlog': {'Todo', 'Canceled'},
-    'Todo': {'Backlog', 'In Progress', 'Canceled'},
+    'Todo': {'In Progress', 'Canceled'},
     'In Progress': {'Todo', 'Done', 'Canceled'},
     'Done': {'Todo'}, 'Canceled': {'Todo'},
 }
@@ -86,7 +85,7 @@ def new_issue(a, rows, rev):
     check_parent(rows, a.id, a.parent)
     if a.parent:
         fields['父工单'] = a.parent
-    fields.update(工单编号=a.id, 状态=['Backlog'], 项目=recall.PROJECT.name)
+    fields.update(工单编号=a.id, 状态=['Todo'], 项目=recall.PROJECT.name)
     search = recall.collect(normalized(a, fields['标题']))
     if not search['complete'] or search['revisions'][0] != rev:
         raise ValueError('Recall 不完整或版本已变，请重试')

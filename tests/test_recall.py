@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -35,6 +37,18 @@ class RecallTest(unittest.TestCase):
             issues=[{"id": "TRA-169"}],
             sources={"lanes": []},
         )
+
+    def test_legacy_backlog_reads_as_todo(self):
+        def run(*args, cwd=None):
+            if '+field-list' in args:
+                return json.dumps({'data': {'fields': [{'name': '状态'}]}})
+            Path(cwd, 'rows.ndjson').write_text(json.dumps({'状态': ['Backlog']}))
+            return json.dumps({'has_more': False, 'records_count': 1, 'rev': 3})
+
+        with patch.object(recall, 'run', run):
+            rows, rev = recall.feishu(next(iter(recall.TABLES)), ['状态'])
+        self.assertEqual(rows, [{'状态': ['Todo']}])
+        self.assertEqual(rev, 3)
 
     def test_find_history_from_comment_without_parent(self):
         event = {

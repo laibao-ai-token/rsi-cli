@@ -11,7 +11,7 @@ FIELDS = {
     ISSUES: [*recall.TABLES[ISSUES], '已归档', '负责人', '优先级', '项目', '代码产物'],
     EVENTS: [*recall.TABLES[EVENTS], '来源事件 ID', '动态类型', '上级评论 ID', '记录人', '工单编号'],
 }
-STATES = ['Backlog', 'Todo', 'In Progress', 'Done', 'Canceled']
+STATES = ['Todo', 'In Progress', 'Done', 'Canceled']
 
 
 def encode(value):

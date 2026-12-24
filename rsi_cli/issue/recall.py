@@ -95,6 +95,9 @@ def feishu(table, fields=None):
             or meta.get("ignored_fields")
         ):
             raise ValueError("Incomplete Feishu snapshot")
+        for row in rows:
+            if row.get("状态") == ["Backlog"]:
+                row["状态"] = ["Todo"]
         return rows, meta["rev"]
 
 
