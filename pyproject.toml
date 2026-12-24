@@ -17,4 +17,12 @@ namespaces = false
 
 [tool.setuptools.package-data]
 "rsi_cli.issue" = ["templates/*.md", "templates/*.yaml"]
-"rsi_cli.workspace" = ["*.sh"]
+"rsi_cli.workspace" = [
+    "baseline.yaml",
+    "init_base.sh", "init_lane.sh", "ifb/runtime.sh",
+    "ifb/p/bench_p.sh", "ifb/p/serve_p.sh", "ifb/p/bench_prefix90.py", "ifb/p/rsipod_trial.py",
+    "ifb/assets/prof_p/P_static64.ds2.c5.vllm.json",
+    "ifb/d/bench_d.sh", "ifb/d/serve_d.sh", "ifb/d/decode_suite.py", "ifb/d/decode_trace.py",
+    "ifb/d/rsipod_trial.py", "ifb/d/rsipod_graph_trial.py",
+]
+"rsi_cli.verification" = ["presets/*.yaml"]

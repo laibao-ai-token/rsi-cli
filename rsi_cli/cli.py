@@ -40,6 +40,8 @@ def main(argv=None):
         if getattr(a, 'action', None) == 'template' and a.list and not machine:
             result = chr(10).join(f"{k:16} {v['name']}" for k, v in result.items())
         print(display(result, machine))
+        if a.group == 'workspace' and result.get('ok') is False:
+            return 1
         return 0
     except (KeyError, ValueError, RuntimeError, OSError, TypeError, subprocess.TimeoutExpired) as exc:
         message = '外部命令超时，请核实远端状态后再重试' if isinstance(exc, subprocess.TimeoutExpired) else str(exc)

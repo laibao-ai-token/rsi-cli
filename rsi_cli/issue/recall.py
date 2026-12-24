@@ -1,11 +1,10 @@
-"""Read-only pre-ticket search. No model calls, ticket writes or GPU work."""
+"""Read-only pre-ticket search for 1202. No model calls, ticket writes or GPU work."""
 
 import argparse
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
-import os
 from pathlib import Path
 from .templates import identity_title
 import re
@@ -16,13 +15,14 @@ import unicodedata
 
 from ..paths import PROJECT, ROOT, stage_repo
 
-OLD = Path(os.environ.get('RSI_LEGACY_LANES', PROJECT / 'worktrees/legacy-lanes')).expanduser()
-BASE = os.environ.get('RSI_FEISHU_BASE_TOKEN', '')
-ISSUES = os.environ.get('RSI_FEISHU_ISSUES_TABLE', 'issues')
-EVENTS = os.environ.get('RSI_FEISHU_EVENTS_TABLE', 'events')
+OLD = (
+    PROJECT
+    / "worktrees/feat/decode-issue-rsi-20261204/workspace/issue/development/_lanes"
+)
+BASE = "K0DTbO1W5aAUvDswmpmcHjPinjc"
 TABLES = {
-    ISSUES: ["工单编号", "标题", "父工单", "状态", "正文"],
-    EVENTS: ["关联工单", "动态摘要", "正文", "发生时间"],
+    "tblqrfP06CM68adM": ["工单编号", "标题", "父工单", "状态", "正文"],
+    "tblttUqNdcjOoFyc": ["关联工单", "动态摘要", "正文", "发生时间"],
 }
 REPOS = [
     "adapter-das",
@@ -64,8 +64,6 @@ def title_key(title):
 
 def feishu(table, fields=None):
     fields = fields or TABLES[table]
-    if not BASE:
-        raise ValueError("Set RSI_FEISHU_BASE_TOKEN before querying tickets")
     cli = ["lark-cli", "base"]
     opts = ["--as", "user", "--base-token", BASE, "--table-id", table]
     schema = json.loads(run(*cli, "+field-list", *opts))["data"]["fields"]
@@ -211,10 +209,9 @@ def local_repo(a, name):
 
 def lanes(a):
     hits = []
-    lane_roots = [ROOT / "feat/prefill/lanes", ROOT / "feat/decode/lanes"]
-    if OLD.exists():
-        lane_roots.insert(0, OLD)
-    for base in lane_roots:
+    for base in [OLD, ROOT / "feat/prefill/lanes", ROOT / "feat/decode/lanes"]:
+        if not base.exists() and base == OLD:
+            raise ValueError("Legacy archive missing")
         for lane in sorted(base.iterdir()):
             if not lane.is_dir() or lane.is_symlink():
                 continue

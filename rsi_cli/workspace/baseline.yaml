@@ -1,0 +1,28 @@
+base/adapter-das:
+  url: https://github.com/HYGON-AI/adapter-das.git
+  branch: rsi/base
+  commit: '75223c61d36b448680130dc5b6a8b399d00bfa59'
+base/vllm-hcu:
+  url: https://github.com/HYGON-AI/vllm-plugin-das.git
+  branch: rsi/base
+  commit: '2f64e9192b9cf9c632107dbdf73de8ce09cc6eeb'
+base/kernels/DeepEP:
+  url: http://42.228.13.241:10068/dcutoolkit/deeplearing/DeepEP.git
+  branch: rsi/base
+  commit: 'c530315d1af4980095b5e46954b84b99a080adff'
+base/kernels/deepgemm:
+  url: http://42.228.13.241:10068/dcutoolkit/deeplearing/deepgemm.git
+  branch: rsi/base
+  commit: 'c1d743d44f6aa3617668d5be9539c9025365645f'
+base/kernels/flashmla:
+  url: http://42.228.13.241:10068/dcutoolkit/deeplearing/flashmla.git
+  branch: rsi/base
+  commit: 'b181288be00b718408807287d51c64db58d3e424'
+base/kernels/lightop:
+  url: https://github.com/HYGON-AI/lightop.git
+  branch: rsi/base
+  commit: '54df69164e76ac6d3c0416d026d045efb79abd64'
+rsi/tools/rsibox:
+  url: https://github.com/hao-ai-lab/rsibox.git
+  branch: HEAD
+  commit: 'b4b5306edb16616a6fe135fb755dd9bb36577956'

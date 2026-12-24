@@ -15,7 +15,7 @@ class RecallTest(unittest.TestCase):
             problem_key="prefill.indexer.wide_topk",
         )
         self.old = {
-            "工单编号": "TRA-1",
+            "工单编号": "TRA-169",
             "record_id": "r1",
             "标题": "Indexer",
             "状态": ["Done"],
@@ -24,15 +24,15 @@ class RecallTest(unittest.TestCase):
         }
         self.current = dict(
             self.old,
-            工单编号="TRA-2",
+            工单编号="TRA-177",
             record_id="r2",
             标题="top-k 优化",
-            父工单="TRA-1",
+            父工单="TRA-169",
         )
         self.report = dict(
             complete=True,
             replay=None,
-            issues=[{"id": "TRA-1"}],
+            issues=[{"id": "TRA-169"}],
             sources={"lanes": []},
         )
 
@@ -46,21 +46,21 @@ class RecallTest(unittest.TestCase):
         found = recall.match_issues(self.a, [self.old, self.current], [event])
         self.assertEqual(
             [(i["id"], i["reasons"]) for i in found],
-            [("TRA-2", ["same_title"]), ("TRA-1", ["terms"])],
+            [("TRA-177", ["same_title"]), ("TRA-169", ["terms"])],
         )
 
     def test_parent_replay(self):
-        self.a.replay = "TRA-2"
+        self.a.replay = "TRA-177"
         self.assertEqual(
             [
                 x["id"]
                 for x in recall.match_issues(self.a, [self.old, self.current], [])
             ],
-            ["TRA-1"],
+            ["TRA-169"],
         )
         with self.assertRaises(ValueError):
             recall.match_issues(self.a, [self.current], [])
-        self.report["replay"] = "TRA-2"
+        self.report["replay"] = "TRA-177"
         self.assertEqual(self.resolve("extend")["action"], "replay_only")
 
     def test_exact_key(self):
@@ -72,7 +72,7 @@ class RecallTest(unittest.TestCase):
         self.old["正文"] += "_other"
         self.assertEqual(recall.match_issues(self.a, [self.old], []), [])
 
-    def resolve(self, choice, source="TRA-1"):
+    def resolve(self, choice, source="TRA-169"):
         return recall.decide(
             self.report, choice, recall.decide(self.report)["key"], source, "reviewed"
         )
@@ -93,7 +93,7 @@ class RecallTest(unittest.TestCase):
         key = recall.decide(self.report)["key"]
         self.report["revisions"] = [77, 33]
         self.assertEqual(
-            recall.decide(self.report, "extend", key, "TRA-1", "reviewed")["action"],
+            recall.decide(self.report, "extend", key, "TRA-169", "reviewed")["action"],
             "refresh_decision",
         )
 

@@ -23,20 +23,21 @@ def head(repo):
     return git(repo, 'rev-parse', 'HEAD').stdout.strip()
 
 
-def add_worktree(plan, stage_root, name, base_branch, branch):
-    source = stage_root / name
+def add_worktree(plan, base_root, name, base_branch, branch):
+    source = base_root / name
     target = Path(plan['lane_dir']) / name
-    if not source.is_dir():
-        raise ValueError('缺少阶段基线仓库：' + str(source))
+    if not (source / '.git').exists() or source.resolve() != source:
+        raise ValueError('缺少独立 Base 仓库：' + str(source))
     if target.exists():
         raise ValueError('目标已存在，拒绝覆盖：' + str(target))
     if git(source, 'show-ref', '--verify', '--quiet', f'refs/heads/{branch}', check=False).returncode == 0:
         raise ValueError(f'分支已存在：{branch}')
+    revision = git(source, 'rev-parse', '--verify', '--end-of-options', base_branch + '^{commit}').stdout.strip()
     cmd = ['git', '--no-optional-locks', '-C', str(source), 'worktree', 'add', '-b', branch,
-           str(target), base_branch]
+           str(target), revision]
     plan['commands'].append(cmd)
     plan['worktrees'][name] = dict(path=str(target), branch=branch,
-                                   base=head(source), base_branch=base_branch)
+                                   base=revision, base_branch=base_branch)
     return target
 
 
@@ -44,8 +45,10 @@ def create_plan(a):
     if not re.fullmatch(r'TRA-[1-9][0-9]*(-[A-Za-z0-9._-]+)?', a.lane):
         raise ValueError('Lane 名称应为 TRA-序号，可加后缀')
     root = a.root.resolve(strict=True)
-    stage_root = root / 'feat' / a.stage
-    lane_dir = stage_root / 'lanes' / a.lane
+    base_root = root / 'base'
+    lane_dir = root / 'feat' / a.stage / 'lanes' / a.lane
+    if lane_dir.resolve() != lane_dir:
+        raise ValueError('Lane 路径包含软链接')
     if lane_dir.exists() or lane_dir.is_symlink():
         raise ValueError('Lane 已存在，拒绝覆盖：' + str(lane_dir))
     shared_rsibox = stage_repo(root, a.stage, 'rsibox')
@@ -61,9 +64,9 @@ def create_plan(a):
                 rsibox=dict(mode='shared', path=str(shared_rsibox), head=head(shared_rsibox)),
                 worktrees={}, kernels=list(kernels), commands=[], dry_run=not a.apply)
     for name in CORE:
-        add_worktree(plan, stage_root, name, base_branch, branch)
+        add_worktree(plan, base_root, name, base_branch, branch)
     for name in kernels:
-        add_worktree(plan, stage_root, f'kernels/{name}', base_branch, branch)
+        add_worktree(plan, base_root, f'kernels/{name}', base_branch, branch)
     return plan
 
 

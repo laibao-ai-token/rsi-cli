@@ -32,7 +32,7 @@ class SystemTests(unittest.TestCase):
 
     def test_policy_is_read_only(self):
         with patch('sys.stdin', io.StringIO('{}')), patch('subprocess.run') as call:
-            self.assertEqual(self.run_cli('verify', 'route')['action'], 'manual_review')
+            self.assertEqual(self.run_cli('verify', 'gate')['action'], 'manual_review')
             call.assert_not_called()
 
     def test_ifb_preview_copy_and_conflict(self):
@@ -54,9 +54,8 @@ class SystemTests(unittest.TestCase):
             self.run_cli(*opts,'--apply')
             self.assertTrue((dest / 'runtime.sh').is_file())
             links = [f for f in dest.rglob('*') if f.is_symlink()]
-            expected = ['dpsk-v41-dp8ep8-lib'] if side == 'p' else []
-            self.assertEqual([f.name for f in links], expected)
-            self.assertTrue(all(f.resolve().is_dir() for f in links))
+            self.assertEqual(links, [])
+            self.assertNotIn('ROCBLAS_TENSILE_LIBPATH', (dest / side / f'serve_{side}.sh').read_text())
             self.run_cli(*opts,'--apply',failure=True)
             self.assertTrue(self.run_cli('workspace','list','--root',str(self.root))[stage][0]['ifb'])
 
@@ -78,34 +77,16 @@ class CreateTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
-        self.repos = {}
-        for stage in ('prefill', 'decode'):
-            stage_root = self.root / 'feat' / stage
-            (stage_root / 'lanes').mkdir(parents=True)
-            for name in ('adapter-das', 'vllm-hcu', 'rsibox', 'kernels/lightop'):
-                origin = self.root / 'origin' / stage / name
-                origin.mkdir(parents=True)
-                run = lambda *a, cwd=origin: subprocess.run(
-                    a, cwd=cwd, check=True, capture_output=True, text=True)
-                run('git', 'init', '-q', '-b', 'rsi/base')
-                run('git', 'config', 'user.email', 't@t')
-                run('git', 'config', 'user.name', 't')
-                (origin / 'f').write_text('x')
-                run('git', 'add', 'f')
-                run('git', 'commit', '-qm', 'init')
-                run('git', 'worktree', 'add', '-q', '-b', f'rsi/{stage[0]}',
-                    str(stage_root / name))
-            src = stage_root / 'workspace/ifb'
-            side = stage[0]
-            (src / side).mkdir(parents=True)
-            for f in ('runtime.sh', f'{side}/bench_{side}.sh', f'{side}/serve_{side}.sh',
-                      f'{side}/x.py'):
-                (src / f).write_text('t')
-            if side == 'p':
-                assets = src / 'assets/prof_p'
-                (assets / 'dpsk-v41-dp8ep8-lib').mkdir(parents=True)
-                (assets / 'a.json').write_text('{}')
-                (assets / 'dpsk-v41-dp8ep8-lib/lib').write_text('x')
+        for name in ('base/adapter-das', 'base/vllm-hcu', 'rsi/tools/rsibox', 'base/kernels/lightop'):
+            repo = self.root / name
+            repo.mkdir(parents=True)
+            def run(*args):
+                subprocess.run(['git', '-C', repo, *args], check=True, capture_output=True)
+            run('init', '-q', '-b', 'rsi/base')
+            (repo / 'f').write_text('x')
+            run('add', 'f')
+            run('-c', 'user.email=t@t', '-c', 'user.name=test', 'commit', '-qm', 'init')
+        self.run_cli('workspace', 'init-ifb', 'base', '--root', str(self.root), '--apply')
 
     def run_cli(self, *args, failure=False):
         out, err = io.StringIO(), io.StringIO()
@@ -116,9 +97,6 @@ class CreateTests(unittest.TestCase):
 
     def test_create_shared_rsibox(self):
         shared = self.root / 'rsi/tools/rsibox'
-        shared.parent.mkdir(parents=True)
-        subprocess.run(['git', '-C', self.root / 'feat/prefill/rsibox', 'worktree',
-                        'add', '--detach', shared, 'HEAD'], check=True, capture_output=True)
         args = ['workspace', 'create', 'prefill', 'TRA-9', '--root', str(self.root)]
         plan = self.run_cli(*args)
         self.assertEqual(sorted(plan['worktrees']), ['adapter-das', 'vllm-hcu'])
@@ -140,5 +118,9 @@ class CreateTests(unittest.TestCase):
                 '--kernel', 'lightop']
         plan = self.run_cli(*args)
         self.assertIn('kernels/lightop', plan['worktrees'])
+        self.run_cli(*args, '--apply')
+        lane = Path(plan['lane_dir'])
+        self.assertTrue((lane / 'kernels/lightop/.git').exists())
+        self.assertTrue((lane / 'workspace/ifb/d/bench_d.sh').is_file())
         with self.assertRaises(SystemExit):
             self.run_cli(*args, '--kernel', 'bogus')
