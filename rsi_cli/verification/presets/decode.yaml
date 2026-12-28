@@ -1,0 +1,25 @@
+stage: decode
+name: decode_dual
+backend: cold
+
+scenarios:
+  - name: 4k_c16_out1024
+    input_len: 4096
+    cached_tokens: 0
+    output_len: 1024
+    max_concurrency: 16
+    num_prompts: 48
+  - name: 128k_c64_out1024
+    input_len: 131072
+    cached_tokens: 0
+    output_len: 1024
+    max_concurrency: 64
+    num_prompts: 96
+
+gate:
+  strategy: isolated
+  metric: mean_tpot_ms
+  higher_is_better: false
+  min_gain_pct: 1.0
+  max_regress_pct: -1.0
+  max_spread_pct: 3.0

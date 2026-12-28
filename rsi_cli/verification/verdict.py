@@ -18,7 +18,7 @@ def load_preset(stage):
     return yaml.safe_load(path.read_text(encoding='utf-8'))
 
 
-def load_plan(plan_path, *, profile_after_perf=False, backend=None, strategy=None):
+def load_plan(plan_path, *, mode=None, profile_after_perf=False, backend=None, strategy=None):
     raw = yaml.safe_load(Path(plan_path).read_text(encoding='utf-8'))
     if not isinstance(raw, dict):
         raise ValueError('plan 必须是 YAML/JSON 对象')
@@ -26,11 +26,12 @@ def load_plan(plan_path, *, profile_after_perf=False, backend=None, strategy=Non
     stage = raw.get('stage') or target.get('stage')
     if stage not in STAGES:
         raise ValueError('plan.target.stage 必须为 prefill 或 decode')
+    selected_mode = mode or raw.get('mode') or ('test_prof' if raw.get('profile_after_perf') else 'test')
+    if selected_mode not in ('test', 'prof', 'test_prof', 'acc'):
+        raise ValueError('mode 必须是 test、prof、test_prof 或 acc')
     if type(raw.get('profile_after_perf', False)) is not bool:
         raise ValueError('profile_after_perf 必须为布尔值')
-    profile_after_perf = profile_after_perf or raw.get('profile_after_perf', False)
-    if profile_after_perf and stage != 'prefill':
-        raise ValueError('profile_after_perf 仅适用于 Prefill')
+    profile_after_perf = profile_after_perf or raw.get('profile_after_perf', False) or selected_mode == 'test_prof'
     preset_data = {}
     preset_name = raw.get('preset')
     if preset_name:
@@ -44,8 +45,10 @@ def load_plan(plan_path, *, profile_after_perf=False, backend=None, strategy=Non
                 raise ValueError(f'未知 preset：{preset_name}')
         else:
             preset_data = yaml.safe_load(preset_path.read_text(encoding='utf-8'))
-    elif stage == 'prefill' and not raw.get('scenarios'):
-        preset_data = load_preset('prefill') or {}
+        if preset_data.get('stage') != stage:
+            raise ValueError(f'preset {preset_name} 与阶段 {stage} 不匹配')
+    elif not raw.get('scenarios'):
+        preset_data = load_preset(stage) or {}
 
     merged_target = deep_merge(preset_data.get('target') or {}, target)
     merged_target['stage'] = stage
@@ -57,10 +60,20 @@ def load_plan(plan_path, *, profile_after_perf=False, backend=None, strategy=Non
         raise ValueError('backend 必须是 cold 或 hot')
     merged_target['backend'] = backend
     merged_target.setdefault('max_vram_pct', 5)
+    if type(merged_target.setdefault('preload_weights', False)) is not bool:
+        raise ValueError('target.preload_weights 必须为布尔值')
+    if 'reuse_client' in merged_target:
+        if stage != 'decode' or type(merged_target['reuse_client']) is not bool:
+            raise ValueError('target.reuse_client 仅适用于 Decode，必须为布尔值')
+    if 'warmup_output_len' in merged_target:
+        length = merged_target['warmup_output_len']
+        if stage != 'decode' or type(length) is not int or length <= 0:
+            raise ValueError('target.warmup_output_len 仅适用于 Decode，必须为正整数')
 
     scenarios = raw.get('scenarios') or preset_data.get('scenarios')
-    if not isinstance(scenarios, list) or not scenarios:
-        raise ValueError('plan 缺少 scenarios（Decode 须显式填写正式场景与合同）')
+    if not isinstance(scenarios, list) or (not scenarios and selected_mode in ('test', 'test_prof')):
+        raise ValueError('plan 缺少 scenarios')
+    scenarios = scenarios or []
     sc_names = set()
     for sc in scenarios:
         if not isinstance(sc, dict) or not sc.get('name') or not NAME_RE.fullmatch(str(sc['name'])):
@@ -68,20 +81,35 @@ def load_plan(plan_path, *, profile_after_perf=False, backend=None, strategy=Non
         if sc['name'] in sc_names:
             raise ValueError(f'重复 scenario 名称：{sc["name"]}')
         sc_names.add(sc['name'])
+        if stage == 'decode':
+            output_len = sc.get('output_len', 1024)
+            if type(output_len) is not int or output_len <= 0:
+                raise ValueError('Decode output_len 必须为正整数')
 
     gate = deep_merge(preset_data.get('gate') or {}, raw.get('gate') or {})
-    for key in ('metric', 'min_gain_pct', 'max_regress_pct', 'max_spread_pct'):
+    if stage == 'decode' and gate.get('metric') == 'rps' and 'higher_is_better' not in (raw.get('gate') or {}):
+        gate['higher_is_better'] = True
+    if selected_mode in ('test', 'test_prof'):
+        required_gate = ('metric', 'min_gain_pct', 'max_regress_pct', 'max_spread_pct')
+    else:
+        required_gate = ()
+    for key in required_gate:
         if key not in gate:
             raise ValueError(f'plan.gate 缺少必填项：{key}')
     gate['strategy'] = strategy or gate.get('strategy', 'isolated')
     if gate['strategy'] not in ('isolated', 'greedy'):
         raise ValueError('plan.gate.strategy 必须为 isolated 或 greedy')
     gate.setdefault('higher_is_better', True)
-    gate.setdefault('confirm_zone_min_pct', gate['max_regress_pct'])
-    gate.setdefault('confirm_zone_max_pct', max(3.0, float(gate['min_gain_pct']) * 2))
+    if required_gate:
+        gate.setdefault('confirm_zone_min_pct', gate['max_regress_pct'])
+        gate.setdefault('confirm_zone_max_pct', max(3.0, float(gate['min_gain_pct']) * 2))
     gate.setdefault('interleave_pairs', 2)
     gate.setdefault('max_attempts', 3)
     gate.setdefault('timeout_s', 1200)
+    if 'round_timeout_s' in gate:
+        seconds = gate['round_timeout_s']
+        if type(seconds) is not int or seconds <= 0 or seconds > int(gate['timeout_s']):
+            raise ValueError('round_timeout_s 必须为正整数且不能超过 timeout_s')
     gate.setdefault('abort_on_log', ['WorkerProc hit an exception'])
 
     base_cfg = deep_merge(preset_data.get('base_additional_config') or {}, raw.get('base_additional_config') or {})
@@ -122,7 +150,7 @@ def load_plan(plan_path, *, profile_after_perf=False, backend=None, strategy=Non
     if backend == 'hot':
         from .hot import validate_units
         validate_units(units, stage)
-    if profile_after_perf:
+    if selected_mode == 'test_prof' and stage == 'prefill':
         preset = load_preset('prefill')
         if merged_target['backend'] != 'cold' or scenarios != preset['scenarios']:
             raise ValueError('同服采样要求 cold 和 prefill_dual 默认双场景及合同')
@@ -132,6 +160,7 @@ def load_plan(plan_path, *, profile_after_perf=False, backend=None, strategy=Non
         if int(gate['interleave_pairs']) < 1 or any(u.scenarios and set(u.scenarios) != sc_names for u in units):
             raise ValueError('同服采样要求双场景交错复测')
     return {
+        'mode': selected_mode,
         'profile_after_perf': profile_after_perf,
         'stage': stage,
         'target': merged_target,

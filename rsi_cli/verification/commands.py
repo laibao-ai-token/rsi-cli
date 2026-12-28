@@ -5,6 +5,7 @@ import subprocess
 import sys
 
 from ..paths import ROOT
+from .auxiliary import run_auxiliary
 from .harness import check_env, run_queue
 from .isolated import run_isolated
 from .routing import gate
@@ -38,6 +39,7 @@ def register(groups):
     p.add_argument('--resume', action='store_true')
     p.add_argument('--backend', choices=('cold', 'hot'), help='冷启动或常驻 RSI Box 热更新')
     p.add_argument('--strategy', choices=('isolated', 'greedy'), help='隔离或串行累加，默认 isolated')
+    p.add_argument('--mode', choices=('test', 'prof', 'test_prof', 'acc'), help='验证模式，默认 test')
     p.add_argument('--profile-after-perf', action='store_true',
                    help='Prefill 双场景正式性能全部完成后同服采样，默认只测性能')
     p.add_argument('--detach', action='store_true')
@@ -77,8 +79,8 @@ def cmd_check_env(a):
 
 
 def cmd_run(a):
-    plan = load_plan(a.plan, profile_after_perf=a.profile_after_perf, backend=a.backend,
-                     strategy=a.strategy)
+    plan = load_plan(a.plan, mode=a.mode, profile_after_perf=a.profile_after_perf,
+                     backend=a.backend, strategy=a.strategy)
     apply = bool(a.apply and not a.dry_run)
     if a.detach and apply:
         verify_dir = a.dir.resolve()
@@ -89,6 +91,10 @@ def cmd_run(a):
         entry = 'from rsi_cli.cli import main; raise SystemExit(main())'
         cmd = [sys.executable, '-B', '-c', entry, 'verify', 'run',
                '--dir', str(verify_dir), '--plan', str(a.plan.resolve()), '--apply']
+        if a.mode:
+            cmd.extend(['--mode', a.mode])
+        if a.strategy:
+            cmd.extend(['--strategy', a.strategy])
         if a.backend:
             cmd.extend(['--backend', a.backend])
         if a.profile_after_perf:
@@ -101,9 +107,12 @@ def cmd_run(a):
                                     cwd=Path(__file__).resolve().parents[2])
         pid_path.write_text(f'{proc.pid}\n', encoding='utf-8')
         return {'detached': True, 'pid': proc.pid, 'log': str(log_path), 'pid_file': str(pid_path)}
-    result = (run_isolated(a.dir, plan, resume=a.resume, apply=apply)
-              if plan['gate']['strategy'] == 'isolated'
-              else run_queue(a.dir, plan, resume=a.resume, apply=apply))
+    if plan['mode'] in ('prof', 'acc'):
+        result = run_auxiliary(a.dir, plan, resume=a.resume, apply=apply)
+    else:
+        result = (run_isolated(a.dir, plan, resume=a.resume, apply=apply)
+                  if plan['gate']['strategy'] == 'isolated'
+                  else run_queue(a.dir, plan, resume=a.resume, apply=apply))
     if isinstance(result, dict) and result.get('stopped'):
         raise ValueError(json.dumps(result, ensure_ascii=False))
     return result

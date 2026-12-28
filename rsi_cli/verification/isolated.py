@@ -81,7 +81,7 @@ def _trial(output_dir, source_dir, plan, label, env, cfg, exec_trial):
 
 
 def run_isolated(output_dir, plan, resume=False, apply=False, exec_trial=None, env_checker=None):
-    """Compare every Lane with the same Base without changing either checkout."""
+    """Compare every Lane with one batch Base without changing either checkout."""
     output_dir = Path(output_dir).resolve()
     root = _root_from_output(output_dir)
     base = root / 'base'
@@ -129,7 +129,8 @@ def run_isolated(output_dir, plan, resume=False, apply=False, exec_trial=None, e
     if not base_trial.get('ok'):
         raise ValueError(f'Base 基线失败：{base_trial.get("error")}')
     write_json_atomic(output_dir / 'runs/_base/result.json', {
-        'strategy': 'isolated', 'id': 'base', 'scenarios': base_trial['scenarios'],
+        'strategy': 'isolated', 'id': 'base', 'baseline_scope': 'batch',
+        'scenarios': base_trial['scenarios'],
         'run_dir': base_trial.get('run_dir'), 'fingerprint': base_fingerprint,
     })
 
@@ -147,32 +148,28 @@ def run_isolated(output_dir, plan, resume=False, apply=False, exec_trial=None, e
         pairs = []
         probe_ok = None
         error = None
-        for index in range(max(1, int(plan['gate'].get('interleave_pairs', 2)))):
-            if _fingerprint(base) != base_fingerprint or _fingerprint(source) != before:
-                error = 'Base 或 Lane 在验证期间发生变化'
-                break
-            base_trial_i = _run_with_attempts(
-                lambda _d, p, label, env, cfg: _trial(output_dir, base, p, label, env, cfg, exec_trial),
-                checker, output_dir, plan, f'{unit.lane}_ab{index}_base', {},
-                plan.get('base_additional_config', {}), unit.scenarios,
-            )
+        if _fingerprint(base) != base_fingerprint or _fingerprint(source) != before:
+            error = 'Base 或 Lane 在验证期间发生变化'
+        else:
             candidate_trial = _run_with_attempts(
                 lambda _d, p, label, env, cfg: _trial(output_dir, source, p, label, env, cfg, exec_trial),
-                checker, output_dir, plan, f'{unit.lane}_ab{index}_candidate', unit.env,
+                checker, output_dir, plan, f'{unit.lane}_candidate', unit.env,
                 unit.add_cfg, unit.scenarios,
             )
-            if not base_trial_i.get('ok') or not candidate_trial.get('ok'):
-                error = f'隔离 A/B 运行失败：{base_trial_i.get("error") or candidate_trial.get("error")}'
-                break
-            probe_ok, _ = check_probe(unit.probe, candidate_trial.get('log_text', ''), candidate_trial['scenarios'])
-            pairs.append((base_trial_i['scenarios'], candidate_trial['scenarios']))
+            if not candidate_trial.get('ok'):
+                error = f'隔离 Candidate 运行失败：{candidate_trial.get("error")}'
+            else:
+                probe_ok, _ = check_probe(unit.probe, candidate_trial.get('log_text', ''), candidate_trial['scenarios'])
+                pairs.append((base_trial['scenarios'], candidate_trial['scenarios']))
         if error:
             record = {'order': order, 'lane': unit.lane, 'tier': unit.tier,
-                      'verdict': 'INCONCLUSIVE', 'reason': error, 'deltas_pct': {}}
+                      'baseline_scope': 'batch', 'verdict': 'INCONCLUSIVE',
+                      'reason': error, 'deltas_pct': {}}
         else:
             result = evaluate_interleaved(pairs, plan['gate'], probe_ok=probe_ok if probe_ok is not None else True,
                                           only_scenarios=unit.scenarios)
             record = {'order': order, 'lane': unit.lane, 'tier': unit.tier,
+                      'baseline_scope': 'batch',
                       'verdict': result['verdict'], 'reason': result['reason'],
                       'deltas_pct': result['deltas_pct'], 'pair_deltas': result.get('pair_deltas'),
                       'max_spread_pct': result.get('max_spread_pct'), 'probe_ok': probe_ok,
@@ -182,7 +179,8 @@ def run_isolated(output_dir, plan, resume=False, apply=False, exec_trial=None, e
         write_lane_result(output_dir, unit.lane, record)
         rows.append(record)
 
-    summary = {'strategy': 'isolated', 'verify_dir': str(output_dir), 'base': json.loads((output_dir / 'runs/_base/result.json').read_text()),
+    summary = {'strategy': 'isolated', 'baseline_scope': 'batch',
+               'verify_dir': str(output_dir), 'base': json.loads((output_dir / 'runs/_base/result.json').read_text()),
                'kept': [r['lane'] for r in rows if r['verdict'] == 'PASS'], 'rows': rows,
                'counts': {key: sum(r['verdict'] == key for r in rows) for key in ('PASS', 'FAIL', 'INCONCLUSIVE', 'SKIP')}}
     write_json_atomic(output_dir / 'summary.json', summary)

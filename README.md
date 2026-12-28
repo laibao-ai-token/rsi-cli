@@ -73,7 +73,13 @@ init 仅供 greedy 路线使用，在 worktrees_rsi/verify/<batch>/ 创建独立
 
 ### Prefill 与 Decode 验证模式
 
-`rsi verify run` 支持 `--strategy isolated|greedy` 和 `--backend cold|hot`。默认使用 isolated，直接读取 `feat/<stage>/lanes/TRA-*`，每个 Lane 都与同一份 Base 做 A/B 对比，验证过程不修改 Lane。需要把通过的候选逐个叠加时使用 `--strategy greedy`，该模式沿用独立 Verify 工作区。默认 backend 为 cold。先用 `--dry-run` 检查计划，实际运行加 `--apply`。两个策略使用独立批次，避免混用结果。`--profile-after-perf` 使用 cold。
+`rsi verify run` 支持 `mode: test|prof|test_prof|acc`，也支持 `--mode` 覆盖 YAML 配置。默认使用 `test` 和 `isolated`，直接读取 `feat/<stage>/lanes/TRA-*`，每个批次只运行一次 Base，然后逐个运行 Lane，并用这份批次 Base 结果计算各 Lane 的差异，验证过程不修改 Lane。`prof` 和 `acc` 只记录诊断或精度证据，不进入性能门禁。`test_prof` 先完成性能测试，再在同一服务中采样。需要把通过的候选逐个叠加时使用 `--strategy greedy`，该模式沿用独立 Verify 工作区。默认 backend 为 cold。先用 `--dry-run` 检查计划，实际运行加 `--apply`。
+
+每个验证批次使用一份 `plan.yaml`。例如精度验证可以写成 `mode: acc`，P/D 会分别调用 `acc_p` 和 `acc_d`。
+
+Prefill 和 Decode 默认由 vLLM 直接加载权重。需要在起服前顺序预读 safetensors 分片时，在 YAML 的 `target` 下设置 `preload_weights: true`，Base 和候选共用该设置。直接使用新版 IFB 脚本时可设置 `PRELOAD_WEIGHTS=1` 开启预读。
+
+Decode 性能验证可在 `target` 中设置 `reuse_client: true`，让同一服务的预热和正式轮共用一个压测进程。每个场景通过 `output_len` 指定输出长度（默认 1024），预热长度可用 `target.warmup_output_len` 单独指定。切换输出长度时用新的验证目录重测 Base，按场景比较三轮中位数。
 
 热更示例（Prefill 计划中的一个候选）
 
@@ -88,7 +94,7 @@ init 仅供 greedy 路线使用，在 worktrees_rsi/verify/<batch>/ 创建独立
 
 同一插件或 Adapter 模块可以承载多个候选，每个候选使用独立的热更开关、环境变量和分支锚点。`guard` 和 `hit` 分别匹配唯一的单行 Python 分支，前者控制启用，后者证明实际执行。`invert: true` 用于两个条件都在 False 时进入优化的情况。候选 env 在起服前统一设置，只适用于可由 guard 完整切换的逻辑。仅在热更批次跳过某项可写 `hot.skip_reason`。改变权重或缓存布局、需要额外启动配置的候选使用 cold。
 
-Decode 使用相同入口，图外 Worker 候选显式填写 `hot.graph_external: true`。每个场景指定 name、input_len、max_concurrency、num_prompts，使用 DecodeBench out1024，三轮中位数。可用 `gate.metric: mean_tpot_ms` 和 `higher_is_better: false`。图内逻辑需要单独的重捕获和设备级证明。
+Decode 默认使用 `decode_dual`，执行 4K/c16/48 条、128K/c64/96 条，均为 out1024。每组默认预热一次、正式三轮，按 Mean TPOT 中位数比较。至少一个场景降低 1%，另一个升幅不超过 1%，波动超过 3% 判为待确认。独立与贪心验证共用 CLI 的性能客户端，使用各工作区的起服脚本。自定义场景可在计划中指定 scenarios 和 gate。图外 Worker 候选显式填写 `hot.graph_external: true`。图内逻辑需要单独的重捕获和设备级证明。
 
 `runs/_hot/` 保存事务与八卡回执。通过交替确认的候选保留，后续比较以已保留组合为基线。中断后用相同计划加 `--resume`，从 Git 留存组合重新起服测基线。预装开关关闭时仍可能保留初始化开销，交付前用独立冷启动批次复验。
 

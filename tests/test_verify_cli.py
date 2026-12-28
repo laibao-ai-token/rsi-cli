@@ -288,11 +288,48 @@ class TestVerifyWorkflow(unittest.TestCase):
         plan = load_plan(plan_path)
         self.assertEqual(plan['stage'], 'decode')
         self.assertFalse(plan['gate']['higher_is_better'])
-        # Missing scenarios for decode fails fast.
-        bad_path = Path(self.tmp.name) / 'decode_bad.yaml'
-        bad_path.write_text(yaml.safe_dump({
-            'target': {'stage': 'decode', 'node': 'nmz107', 'container': 'c1'},
-            'candidates': [{'lane': 'TRA-206'}],
-        }), encoding='utf-8')
-        with self.assertRaises(ValueError):
-            load_plan(bad_path)
+        self.assertEqual(plan['scenarios'][0]['name'], 'd_96x1024')
+
+    def test_decode_dual_greedy_keeps_gain_and_reverts_regression(self):
+        path = self.root / 'plan.yaml'
+        path.write_text(yaml.safe_dump({
+            'target': {'stage': 'decode', 'node': 'local', 'container': 'test'},
+            'candidates': [{'lane': 'TRA-1'}, {'lane': 'TRA-2'}],
+        }))
+        plan = load_plan(path)
+        self.assertEqual(plan['gate']['strategy'], 'isolated')
+        self.assertFalse(plan['profile_after_perf'])
+        self.assertEqual([(s['input_len'], s['max_concurrency'], s['num_prompts'], s['output_len'])
+                          for s in plan['scenarios']], [(4096, 16, 48, 1024), (131072, 64, 96, 1024)])
+        plan = load_plan(path, strategy='greedy')
+        init_workspace(self.root, 'decode', 'batch', apply=True)
+        directory = self.root / 'verify/batch'
+        for i in (1, 2):
+            _make_lane(self.root, 'decode', f'TRA-{i}', None, untracked=f'opt{i}.py')
+
+        def trial(workspace, plan, label, env, cfg):
+            repo = workspace / 'vllm-hcu'
+            tpot = 9 if (repo / 'opt1.py').exists() else 10
+            if (repo / 'opt2.py').exists():
+                self.assertEqual(tpot, 9)
+                tpot = 9.5
+            return dict(ok=True, scenarios={sc['name']: dict(passed=True, mean_tpot_ms=tpot, spread_pct=0)
+                                            for sc in plan['scenarios']})
+
+        summary = run_queue(directory, plan, apply=True, exec_trial=trial,
+                            env_checker=lambda *args, **kwargs: {'ok': True})
+        self.assertEqual([row['verdict'] for row in summary['rows']], ['PASS', 'FAIL'])
+        self.assertEqual(summary['kept'], ['TRA-1'])
+        self.assertTrue((directory / 'vllm-hcu/opt1.py').exists())
+        self.assertFalse((directory / 'vllm-hcu/opt2.py').exists())
+
+    def test_plan_selects_all_application_modes_from_yaml(self):
+        for mode in ('test', 'prof', 'test_prof', 'acc'):
+            path = Path(self.tmp.name) / f'{mode}.yaml'
+            path.write_text(yaml.safe_dump({
+                'stage': 'decode', 'mode': mode,
+                'target': {'node': 'local', 'container': 'c1'},
+                'candidates': [{'lane': 'TRA-1'}],
+            }), encoding='utf-8')
+            plan = load_plan(path)
+            self.assertEqual(plan['mode'], mode)

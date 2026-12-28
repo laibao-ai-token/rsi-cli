@@ -5,11 +5,14 @@ import os
 from pathlib import Path
 import re
 import shlex
-import socket
+import shutil
 import statistics
 import subprocess
 import time
 
+from ..node_probe import is_local_node, probe_node, run_host
+from ..node_probe import parse_clock_info as parse_clock_info, parse_hy_smi as parse_hy_smi
+from ..workspace.install_ifb import TEMPLATE
 from . import prefill
 from .unit import (
     apply_unit,
@@ -33,102 +36,14 @@ from .verdict import (
 )
 
 
-def parse_hy_smi(output, max_vram_pct=5):
-    if not output or not output.strip():
-        return {'ok': False, 'reason': 'hy-smi output empty', 'busy': [], 'gpus': 0}
-    busy = []
-    gpus = 0
-    for line in output.splitlines():
-        parts = line.split()
-        if len(parts) >= 6 and re.fullmatch(r'[0-7]', parts[0]) and parts[5].endswith('%'):
-            gpus += 1
-            vram = int(parts[5].rstrip('%'))
-            if vram >= max_vram_pct:
-                busy.append(f'HCU{parts[0]}={vram}%')
-    if gpus == 0:
-        return {'ok': False, 'reason': 'no GPU rows parsed from hy-smi', 'busy': [], 'gpus': 0}
-    if busy:
-        return {'ok': False, 'reason': 'GPU_BUSY: ' + ', '.join(busy), 'busy': busy, 'gpus': gpus}
-    return {'ok': True, 'reason': 'free', 'busy': [], 'gpus': gpus}
-
-
-def parse_clock_info(output, expected_mhz=None, require_manual=True):
-    text = output or ''
-    if not text.strip():
-        return {'ok': False, 'reason': 'clock output empty'}
-    levels = re.findall(r'\b(manual|auto)\b', text, flags=re.IGNORECASE)
-    if require_manual and (not levels or any(mode.lower() != 'manual' for mode in levels)):
-        return {'ok': False, 'reason': f'clock mode not manual: {sorted(set(levels)) or ["unknown"]}'}
-    if expected_mhz is not None:
-        # --showclocks also reports memory, fabric and PCIe frequencies.
-        if 'clock level:' in text.lower():
-            sclk = re.findall(r'HCU\[(\d+)\]\s*:\s*sclk clock level:[^\n]*?\((\d+)\s*MHz\)', text, re.I)
-            cards = {str(i) for i in range(8)}
-            if {card for card, _ in sclk} != cards:
-                return {'ok': False, 'reason': 'incomplete eight-card sclk output'}
-            manual = re.findall(r'HCU\[(\d+)\]\s*:\s*Performance Level:\s*manual\b', text, re.I)
-            if require_manual and set(manual) != cards:
-                return {'ok': False, 'reason': 'not all eight cards report manual mode'}
-            freqs = [int(freq) for _, freq in sclk]
-        else:
-            freqs = [int(m) for m in re.findall(r'(\d{3,4})\s*MHz', text, flags=re.IGNORECASE)]
-        if not freqs or any(freq != int(expected_mhz) for freq in freqs):
-            return {'ok': False, 'reason': f'clock mhz mismatch (expected {expected_mhz}, got {freqs or ["unknown"]})'}
-    return {'ok': True, 'reason': 'ok'}
-
-
-def _is_local_node(node):
-    if node in ('local', 'localhost', '127.0.0.1'):
-        return True
-    host = socket.gethostname()
-    return node == host or node == host.split('.')[0]
-
-
-def _host_cmd(node, shell_cmd, timeout=20):
-    if _is_local_node(node):
-        return subprocess.run(['bash', '-lc', shell_cmd], text=True, capture_output=True, timeout=timeout)
-    return subprocess.run(
-        ['ssh', '-o', 'ConnectTimeout=5', '-o', 'BatchMode=yes', node, shell_cmd],
-        text=True, capture_output=True, timeout=timeout,
-    )
-
-
 def check_env(node, container, require_gpu=None, require_manual_mhz=None, max_vram_pct=5, runner=None):
-    run_cmd = runner or _host_cmd
-    report = {'node': node, 'container': container, 'checks': {}, 'ok': True}
-    # 1. VRAM / GPU free check
-    smi = run_cmd(node, "/opt/hyhal/bin/hy-smi 2>/dev/null | grep -E '^[0-7] '", timeout=15)
-    vram_res = parse_hy_smi(smi.stdout if smi.returncode == 0 else '', max_vram_pct=max_vram_pct)
-    report['checks']['vram'] = vram_res
-    if not vram_res['ok']:
-        report['ok'] = False
-    # 2. Container Up check
-    dock = run_cmd(node, f"docker inspect -f '{{{{.State.Running}}}}' {container} 2>/dev/null", timeout=15)
+    run_cmd = runner or run_host
+    checks = probe_node(node, require_gpu, require_manual_mhz, max_vram_pct, runner=run_cmd)
+    dock = run_cmd(node, f"docker inspect -f '{{{{.State.Running}}}}' {shlex.quote(container)} 2>/dev/null", timeout=15)
     running = dock.returncode == 0 and dock.stdout.strip() == 'true'
-    report['checks']['container'] = {'ok': running, 'reason': 'running' if running else 'container not running'}
-    if not running:
-        report['ok'] = False
-    # 3. GPU model check (optional)
-    if require_gpu:
-        prod = run_cmd(node, "/opt/hyhal/bin/hy-smi --showproductname 2>/dev/null", timeout=15)
-        ok_gpu = prod.returncode == 0 and require_gpu.lower() in (prod.stdout or '').lower()
-        report['checks']['gpu_model'] = {
-            'ok': ok_gpu,
-            'expected': require_gpu,
-            'reason': 'ok' if ok_gpu else 'gpu model mismatch',
-        }
-        if not ok_gpu:
-            report['ok'] = False
-    # 4. Clock check (optional)
-    if require_manual_mhz is not None:
-        clk = run_cmd(node, "/opt/hyhal/bin/hy-smi --showperflevel --showsclk 2>/dev/null", timeout=15)
-        if clk.returncode or 'mhz' not in clk.stdout.lower():
-            clk = run_cmd(node, "/opt/hyhal/bin/hy-smi --showperflevel --showclocks 2>/dev/null", timeout=15)
-        clk_res = parse_clock_info(clk.stdout if clk.returncode == 0 else '', expected_mhz=require_manual_mhz)
-        report['checks']['clock'] = clk_res
-        if not clk_res['ok']:
-            report['ok'] = False
-    return report
+    checks['container'] = {'ok': running, 'reason': 'running' if running else 'container not running'}
+    return {'node': node, 'container': container, 'checks': checks,
+            'ok': all(check['ok'] for check in checks.values())}
 
 
 def validate_contract(result, contract):
@@ -183,7 +98,7 @@ def _normalize_result(raw):
 
 
 def _cleanup_vllm(node, container):
-    _host_cmd(
+    run_host(
         node,
         f"docker exec {container} bash -c "
         "'pkill -TERM -f \"[v]llm serve.*1659\" 2>/dev/null || true; sleep 2; "
@@ -197,11 +112,13 @@ def _decode_cases(scenarios):
     cases = {}
     directories = set()
     for sc in scenarios:
-        shape = [sc['input_len'], sc['max_concurrency'], sc['num_prompts']]
-        if (not all(type(x) is int and x > 0 for x in shape) or sc.get('cached_tokens', 0)
-                or sc.get('output_len', 1024) != 1024 or (shape[0] // 1024, shape[1]) in directories):
-            raise ValueError('Decode 要求唯一的输入长度和并发组合、零命中、输出 1024')
-        directories.add((shape[0] // 1024, shape[1]))
+        shape = [sc['input_len'], sc['max_concurrency'], sc['num_prompts'], sc.get('output_len', 1024)]
+        if not all(type(x) is int and x > 0 for x in shape) or sc.get('cached_tokens', 0):
+            raise ValueError('Decode 要求正整数参数、零命中')
+        key = (shape[0] // 1024, shape[1], shape[3])
+        if key in directories:
+            raise ValueError('重复的 Decode 场景目录')
+        directories.add(key)
         cases[sc['name']] = shape
     return cases
 
@@ -211,11 +128,16 @@ def _decode_results(directory, plan):
     if not summary['completed']:
         raise ValueError('Decode 压测未完成')
     results = {}
-    for name, (length, concurrency, prompts) in _decode_cases(plan['scenarios']).items():
-        case = directory / 'performance' / f'{length // 1024}k_c{concurrency}'
+    for name, (length, concurrency, prompts, output_len) in _decode_cases(plan['scenarios']).items():
+        legacy = directory / 'performance' / f'{length // 1024}k_c{concurrency}'
+        case = legacy.with_name(legacy.name + f'_out{output_len}')
+        if output_len == 1024 and not case.is_dir():
+            case = legacy
         rounds = [json.loads((case / f'round_{i}/bench_result.json').read_text()) for i in range(1, 4)]
         if any(row['completed'] != prompts or row['failed'] for row in rounds):
             raise ValueError(f'{name}: Decode 请求未全部成功')
+        if any(row.get('total_output_tokens', prompts * 1024) != prompts * output_len for row in rounds):
+            raise ValueError(f'{name}: Decode 输出长度不匹配')
         row = dict(summary['performance'][name])
         row.update(passed=True, completed=prompts, failed=0, rps=row['request_throughput'])
         metric = plan['gate']['metric']
@@ -230,6 +152,24 @@ def _decode_results(directory, plan):
     return results
 
 
+def _abort_pattern(node, container, log, patterns):
+    try:
+        content = log.read_text(errors='replace')
+    except FileNotFoundError:
+        return None
+    except PermissionError:
+        # IFB can assign the directory to the runner while root owns the log.
+        for pattern in patterns:
+            cmd = shlex.join(['docker', 'exec', container, 'grep', '-Fq', '--', pattern, str(log)])
+            try:
+                if run_host(node, cmd).returncode == 0:
+                    return pattern
+            except subprocess.TimeoutExpired:
+                return None
+        return None
+    return next((pattern for pattern in patterns if pattern in content), None)
+
+
 def _default_exec_trial(verify_dir, plan, label, env_map, add_cfg, source_dir=None):
     target = plan['target']
     gate = plan['gate']
@@ -240,23 +180,44 @@ def _default_exec_trial(verify_dir, plan, label, env_map, add_cfg, source_dir=No
     merged_env = dict(env_map)
     source_dir = Path(source_dir or verify_dir).resolve()
     merged_env.update(container_git_env(source_dir))
-    if is_prefill:
-        suite = prefill.trial_args(verify_dir, plan, source_dir)
-    else:
-        suite = ['bash', str(source_dir / 'workspace/ifb/d/bench_d.sh'), 'bench_d']
-        merged_env['IFB_DECODE_SCENARIOS'] = json.dumps(_decode_cases(plan['scenarios']))
+    merged_env['PRELOAD_WEIGHTS'] = '1' if target.get('preload_weights') else '0'
     cfg_path = Path(verify_dir) / 'runs/_configs' / label / 'additional_config.json'
     write_json_atomic(cfg_path, add_cfg)
+    if is_prefill:
+        suite = prefill.trial_args(verify_dir, plan, source_dir)
+        # The CLI wrapper applies the batch preload setting to legacy Lane scripts.
+        for filename in ('bench_p.sh', 'bench_prefix90.py'):
+            shutil.copyfile(TEMPLATE / 'p' / filename, cfg_path.parent / filename)
+        suite = ['bash', str(cfg_path.parent / 'bench_p.sh'), suite[-1], suite[1]]
+    else:
+        # Pin the benchmark client for Base and all Lanes, including legacy
+        # checkouts whose local bench_d.sh hardcodes four workloads.
+        client = cfg_path.parent
+        for filename in ('bench_d.sh', 'decode_suite.py', 'decode_trace.py'):
+            shutil.copyfile(TEMPLATE / 'd' / filename, client / filename)
+        d_mode = {'acc': 'acc_d', 'prof': 'prof_d', 'test_prof': 'test_prof_d'}.get(plan['mode'], 'test_d')
+        suite = ['bash', str(client / 'bench_d.sh'), d_mode, str(source_dir / 'workspace/ifb/d/bench_d.sh')]
+        merged_env['IFB_DECODE_SCENARIOS'] = json.dumps(_decode_cases(plan['scenarios']))
+        merged_env['IFB_DECODE_REUSE_CLIENT'] = '1' if target.get('reuse_client') else '0'
+        if 'warmup_output_len' in target:
+            merged_env['BENCH_WARMUP'] = '1'
+            merged_env['BENCH_WARMUP_OUTPUT_LEN'] = str(target['warmup_output_len'])
+        if 'round_timeout_s' in gate:
+            merged_env['IFB_DECODE_ROUND_TIMEOUT_S'] = str(gate['round_timeout_s'])
     log_path = Path(verify_dir) / 'runs/_logs' / f'{label}.log'
     log_path.parent.mkdir(parents=True, exist_ok=True)
     merged_env.update(IFB_RSIPOD='0', IFB_CLIENT_ONLY='1' if hot else '0',
                       IFB_ADDITIONAL_CONFIG_FILE=str(cfg_path))
     assignments = [f'{key}={value}' for key, value in sorted(merged_env.items())]
+    timeout_s = int(gate.get('timeout_s', 1200))
+    if not is_prefill and not hot:
+        # Give IFB its own process group and time for its EXIT trap to stop the server.
+        suite = ['timeout', '--kill-after=75s', str(timeout_s), *suite]
+        timeout_s += 90
     inner = shlex.join(['env', *assignments, *suite])
     docker_cmd = shlex.join(['docker', 'exec', container, 'bash', '-lc', inner])
-    cmd = (['bash', '-lc', docker_cmd] if _is_local_node(node)
+    cmd = (['bash', '-lc', docker_cmd] if is_local_node(node)
            else ['ssh', '-o', 'ConnectTimeout=10', '-o', 'BatchMode=yes', node, docker_cmd])
-    timeout_s = int(gate.get('timeout_s', 1200))
     abort_patterns = gate.get('abort_on_log') or []
     t0 = time.time()
     aborted = None
@@ -270,7 +231,8 @@ def _default_exec_trial(verify_dir, plan, label, env_map, add_cfg, source_dir=No
                 proc.wait()
                 if hot:
                     raise ValueError(f'热更客户端超时，停止本次验证 {log_path}')
-                _cleanup_vllm(node, container)
+                if is_prefill:
+                    _cleanup_vllm(node, container)
                 break
             if not run_dir and log_path.is_file():
                 m = re.search(r'(?m)^Run directory: (.+)$', log_path.read_text(errors='replace'))
@@ -278,27 +240,33 @@ def _default_exec_trial(verify_dir, plan, label, env_map, add_cfg, source_dir=No
                     run_dir = m.group(1)
             if run_dir and abort_patterns and not hot:
                 srv_log = Path(run_dir) / 'vllm_server.log'
-                if srv_log.is_file():
-                    srv_txt = srv_log.read_text(errors='replace')
-                    for pat in abort_patterns:
-                        if pat in srv_txt:
-                            aborted = f'ABORT_PATTERN({pat})'
-                            proc.kill()
-                            proc.wait()
-                            _cleanup_vllm(node, container)
-                            break
-                    if aborted:
-                        break
+                pat = _abort_pattern(node, container, srv_log, abort_patterns)
+                if pat is not None:
+                    aborted = f'ABORT_PATTERN({pat})'
+                    if is_prefill:
+                        proc.kill()
+                        proc.wait()
+                        _cleanup_vllm(node, container)
+                    else:
+                        # Only signal the timeout supervising this exact batch and lane.
+                        pattern = re.escape(' '.join(suite))
+                        stop = shlex.join(['docker', 'exec', container, 'pkill', '-TERM', '-fx', '--', pattern])
+                        run_host(node, stop)
+                        proc.wait(timeout=90)
+                    break
             time.sleep(5)
     log_text = log_path.read_text(errors='replace')
     m = re.search(r'(?m)^Run directory: (.+)$', log_text)
     run_dir = m.group(1) if m else None
     failure = aborted or (f'EXIT({proc.returncode})' if proc.returncode else None)
-    profiling = is_prefill and plan.get('profile_after_perf')
+    profiling = plan.get('mode') == 'test_prof' or plan.get('profile_after_perf')
     if not run_dir or (failure and not profiling):
         return {'ok': False, 'error': failure or 'MISSING_RUN_DIR', 'log_text': log_text, 'scenarios': {}}
-    _host_cmd(node, f'docker exec {shlex.quote(container)} chmod -R a+rX {shlex.quote(run_dir)}', timeout=15)
-    if profiling:
+    run_host(node, f'docker exec {shlex.quote(container)} chmod -R a+rX {shlex.quote(run_dir)}', timeout=15)
+    if plan.get('mode') in ('acc', 'prof'):
+        return {'ok': not failure, 'run_dir': run_dir, 'log_text': log_text,
+                'error': failure, 'scenarios': {}}
+    if profiling and is_prefill:
         try:
             raw, profile, probe_log = prefill.read_profiled_trial(
                 Path(run_dir), plan['scenarios'], log_text, failure)
@@ -310,6 +278,18 @@ def _default_exec_trial(verify_dir, plan, label, env_map, add_cfg, source_dir=No
                 'scenarios': {name: _normalize_result(row) for name, row in raw.items()}}
     srv_log = Path(run_dir) / 'vllm_server.log'
     full_log = log_text + ('\n' + srv_log.read_text(errors='replace') if srv_log.is_file() else '')
+    if profiling and not is_prefill:
+        try:
+            results = _decode_results(Path(run_dir), plan)
+            report = json.loads((Path(run_dir) / 'summary.json').read_text(encoding='utf-8'))
+            profile = {'ok': bool(report.get('profiles')), 'run_dir': run_dir,
+                       'profiles': report.get('profiles', {})}
+        except (ValueError, KeyError, TypeError, OSError) as exc:
+            return {'ok': False, 'error': failure or str(exc), 'log_text': full_log, 'scenarios': {}}
+        write_json_atomic(Path(verify_dir) / 'runs/_profiles' / f'{label}.json', profile)
+        return {'ok': not failure and profile['ok'], 'run_dir': run_dir,
+                'log_text': full_log, 'profile': profile, 'scenarios': results,
+                'error': failure or (None if profile['ok'] else 'profile_missing')}
     if not is_prefill:
         try:
             results = _decode_results(Path(run_dir), plan)
@@ -317,8 +297,9 @@ def _default_exec_trial(verify_dir, plan, label, env_map, add_cfg, source_dir=No
             return {'ok': False, 'error': str(exc), 'log_text': full_log, 'scenarios': {}}
         return {'ok': True, 'run_dir': run_dir, 'log_text': full_log, 'scenarios': results}
     scenarios = {}
-    for sc in plan['scenarios']:
-        res_file = Path(run_dir) / sc['name'] / 'bench_result.json'
+    for index, sc in enumerate(plan['scenarios']):
+        result_dir = Path(run_dir) if index == 0 else Path(run_dir) / '4k'
+        res_file = result_dir / 'smoke_result.json'
         if not res_file.is_file():
             return {'ok': False, 'error': f'MISSING_RESULT({sc["name"]})', 'log_text': full_log, 'scenarios': scenarios}
         try:
@@ -377,9 +358,6 @@ def run_queue(verify_dir, plan, resume=False, apply=False, exec_trial=None, env_
         prefill.trial_args(verify_dir, plan)
     if plan['stage'] == 'decode' and exec_trial is None:
         _decode_cases(plan['scenarios'])
-        decoder = verify_dir / 'workspace/ifb/d/decode_suite.py'
-        if not decoder.is_file() or 'IFB_DECODE_SCENARIOS' not in decoder.read_text():
-            raise ValueError('验证工作区缺少新版 Decode IFB，请更新模板')
     if plan['target']['backend'] == 'hot' and exec_trial is None:
         from .hot import preflight
         preflight(verify_dir, manifest, plan)

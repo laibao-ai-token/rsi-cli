@@ -19,7 +19,7 @@ class TestGate(unittest.TestCase):
         for stage, side in [('prefill', 'p'), ('decode', 'd')]:
             t = ticket()
             t['stage'] = stage
-            for action in ['test_prof_' + side, 'bench_' + side, 'acc_' + side]:
+            for action in ['test_prof_' + side, 'test_' + side, 'acc_' + side]:
                 self.assertEqual(gate(t)['action'], action)
                 record(t)
             self.assertEqual(gate(t)['action'], 'record_lesson')
@@ -31,8 +31,8 @@ class TestGate(unittest.TestCase):
         record(t)
         record(t, 'inconclusive')
         d = gate(t)
-        self.assertEqual(d['action'], 'bench_p')
-        self.assertEqual(d['gate'], 'bench')
+        self.assertEqual(d['action'], 'test_p')
+        self.assertEqual(d['gate'], 'test')
 
     def test_fail_stops_and_records(self):
         for passed in range(3):
@@ -54,7 +54,7 @@ class TestGate(unittest.TestCase):
         record(t)
         record(t, 'unknown')
         self.assertEqual(gate(t)['action'], 'check_evidence')
-        t['evidence']['bench'].update(result='pass', previous='other')
+        t['evidence']['test'].update(result='pass', previous='other')
         self.assertEqual(gate(t)['action'], 'check_evidence')
 
     def test_unclassified_or_incomplete(self):

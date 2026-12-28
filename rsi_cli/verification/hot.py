@@ -10,6 +10,7 @@ import subprocess
 import time
 import uuid
 
+from ..node_probe import is_local_node
 from .unit import apply_unit, commit_unit, container_git_env, write_json_atomic
 
 
@@ -200,9 +201,8 @@ class HotSession:
                              if self.stage == 'decode' else {'core', 'workers'})
 
     def command(self, args):
-        from .harness import _is_local_node
         docker = ['docker', 'exec', '-i', self.target['container'], *args]
-        if _is_local_node(self.target['node']):
+        if is_local_node(self.target['node']):
             return docker
         return ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
                 self.target['node'], shlex.join(docker)]
@@ -248,7 +248,15 @@ class HotSession:
         write_json_atomic(config, self.plan['base_additional_config'])
         side = self.stage[0]
         script = self.runtime / f'workspace/ifb/{side}/serve_{side}.sh'
+        # Old Verify snapshots hardcode the flag. Adapt only the session copy.
+        if script.is_symlink() or not script.resolve().is_relative_to(self.runtime.resolve()):
+            raise ValueError(f'服务脚本必须位于当前会话内：{script}')
+        source = script.read_text()
+        updated = re.sub(r'(?m)^PRELOAD_WEIGHTS=[01]$', 'PRELOAD_WEIGHTS="${PRELOAD_WEIGHTS:-0}"', source)
+        if updated != source:
+            script.write_text(updated)
         env.update(container_git_env(self.runtime))
+        env['PRELOAD_WEIGHTS'] = '1' if self.plan['target'].get('preload_weights') else '0'
         env.update(IFB_VERIFY_SESSION='1', IFB_ADDITIONAL_CONFIG_FILE=str(config), IFB_RSIPOD='1')
         args = ['env', *(f'{k}={v}' for k, v in env.items()), 'bash', str(script), 'rsipod']
         log = self.directory / 'service.log'

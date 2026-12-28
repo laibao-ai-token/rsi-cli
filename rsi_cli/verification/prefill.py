@@ -6,19 +6,16 @@ from pathlib import Path
 def trial_args(verify_dir, plan, source_dir=None):
     side = Path(source_dir or verify_dir) / 'workspace/ifb/p'
     script = side / 'bench_p.sh'
-    if (not script.is_file() or 'bench_p_suite)' not in script.read_text()
+    if (not script.is_file() or 'test_p|test_prof_p)' not in script.read_text()
             or not (side / 'bench_prefix90.py').is_file()):
         raise ValueError('验证工作区缺少新版 Prefill IFB，请用 verify init 新建批次')
-    if plan.get('profile_after_perf'):
+    if plan.get('mode') == 'acc':
+        return ['bash', str(script), 'acc_p']
+    if plan.get('mode') == 'prof':
+        return ['bash', str(script), 'prof_p']
+    if plan.get('mode') == 'test_prof' or plan.get('profile_after_perf'):
         return ['bash', str(script), 'test_prof_p']
-    args = ['bash', str(script), 'bench_p_suite']
-    for sc in plan['scenarios']:
-        args.extend(map(str, (
-            sc['name'], sc['input_len'], sc['cached_tokens'], sc['num_prompts'],
-            sc['max_concurrency'], sc.get('seed', 42), sc.get('timeout_s', 900),
-            sc.get('warmup_rounds', 1), sc.get('formal_rounds', 3),
-        )))
-    return args
+    return ['bash', str(script), 'test_p']
 
 
 def performance_result(path, scenario):
@@ -49,8 +46,7 @@ def capture_status(directory):
 
 
 def read_profiled_trial(root, scenarios, log_text, failure):
-    # The boundary is published by the shell only after both clients exited
-    # successfully. Never include diagnostic output in candidate log probes.
+    # Both performance scenarios must finish before the first diagnostic capture.
     server_bytes = int((root / 'performance.complete').read_text())
     log_text = log_text.partition('IFB_PERFORMANCE_COMPLETE')[0]
     with (root / 'vllm_server.log').open('rb') as stream:

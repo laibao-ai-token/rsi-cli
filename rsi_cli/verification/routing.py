@@ -7,7 +7,7 @@ SIDES = {'prefill': 'p', 'decode': 'd'}
 # Ordered gates after a candidate exists. Issue recall belongs to rsi issue.
 GATES = (
     ('dev_gain', 'test_prof_{}', 'development'),
-    ('bench', 'bench_{}', 'verification'),
+    ('test', 'test_{}', 'verification'),
     ('acc', 'acc_{}', 'verification'),
 )
 
