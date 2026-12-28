@@ -94,7 +94,7 @@ async def check_response(response):
         raise RuntimeError(f'HTTP {response.status}: {detail}')
 
 
-async def benchmark(args, tokens):
+async def benchmark(args, tokens, session):
     total = args.input_len
     cached = args.cached_tokens
     rng = random.Random(args.seed)
@@ -127,13 +127,14 @@ async def benchmark(args, tokens):
         return head + b',"prompt":' + json_bytes(prefix)[:-1] + (b',' if prefix else b'')
 
     async def prepare(session, round_tag=None):
-        options = dict(model=args.served_model_name, max_tokens=1, temperature=0.6,
+        options = dict(model=args.served_model_name, max_tokens=args.output_len, temperature=0.6,
                        top_p=0.95, ignore_eos=True, add_special_tokens=False,
                        cache_salt=uuid.uuid4().hex)
         body_head = stream_head(options)
         common = dict(backend='vllm', seed=args.seed, cache_salt=options['cache_salt'],
                       num_prompts=count, max_concurrency=args.max_concurrency,
-                      target_input_len=total, target_output_len=1, target_cached_tokens=cached)
+                      target_input_len=total, target_output_len=args.output_len,
+                      target_cached_tokens=cached)
         report = dict(common, profiling=False, warmup=None, errors=[])
         if round_tag:
             log(smoke_log, f'=== Round {round_tag} ===')
@@ -149,7 +150,7 @@ async def benchmark(args, tokens):
             report['warmup'] = usage
             warm_cached = (usage.get('prompt_tokens_details') or {}).get('cached_tokens')
             if (type(usage.get('prompt_tokens')) is not int or usage['prompt_tokens'] != len(warmup_prompt)
-                    or type(usage.get('completion_tokens')) is not int or usage['completion_tokens'] != 1
+                    or type(usage.get('completion_tokens')) is not int or usage['completion_tokens'] != args.output_len
                     or (not cached and warm_cached is None)
                     or (warm_cached is not None and (type(warm_cached) is not int or warm_cached != 0))):
                 raise RuntimeError(f'Unexpected cold warmup usage: {usage}')
@@ -166,99 +167,94 @@ async def benchmark(args, tokens):
         passed = save_batch(report, batch, out_file, smoke_log)
         return passed, report, options, body_head, common
 
-    async with aiohttp.ClientSession(
-        headers={'Content-Type': 'application/json'},
-        connector=aiohttp.TCPConnector(limit=args.max_concurrency),
-        timeout=aiohttp.ClientTimeout(total=args.timeout),
-    ) as session:
-        if args.bench_only and (args.warmup_rounds > 0 or args.formal_rounds > 1):
-            warmup_durations = []
-            for w_idx in range(args.warmup_rounds):
-                w_out = args.warmup_output_file or args.smoke_output_file.with_name(f'warmup_round_{w_idx + 1}.json')
-                passed, rep, _, _, _ = await execute_unprofiled_round(
-                    session, w_out, f'warmup {w_idx + 1}/{args.warmup_rounds}',
-                )
-                if not passed:
-                    log(smoke_log, f'Warmup round {w_idx + 1} failed')
-                    return 1
-                warmup_durations.append(rep['duration'])
-
-            formal_reports = []
-            for f_idx in range(args.formal_rounds):
-                f_out = args.smoke_output_file.with_name(f'formal_round_{f_idx + 1}.json')
-                passed, rep, _, _, _ = await execute_unprofiled_round(
-                    session, f_out, f'formal {f_idx + 1}/{args.formal_rounds}',
-                )
-                if not passed:
-                    save_json(args.smoke_output_file, rep)
-                    log(smoke_log, f'Formal round {f_idx + 1} failed')
-                    return 1
-                formal_reports.append(rep)
-
-            ordered = sorted(formal_reports, key=lambda r: r['request_throughput'])
-            winner = dict(ordered[len(ordered) // 2])
-            f_durs = [r['duration'] for r in formal_reports]
-            f_rps = [r['request_throughput'] for r in formal_reports]
-            f_ttft = [r['mean_ttft_ms'] for r in formal_reports]
-            med_dur = winner['duration']
-            spread_pct = ((max(f_durs) - min(f_durs)) / med_dur * 100.0) if med_dur else 0.0
-            winner['multi_round'] = {
-                'warmup_rounds': args.warmup_rounds,
-                'formal_rounds': args.formal_rounds,
-                'warmup_durations': warmup_durations,
-                'formal_durations': f_durs,
-                'formal_rps': f_rps,
-                'formal_mean_ttft_ms': f_ttft,
-                'median_duration': med_dur,
-                'median_rps': winner['request_throughput'],
-                'spread_pct': spread_pct,
-            }
-            save_json(args.smoke_output_file, winner)
-            log(
-                smoke_log,
-                f"Multi-round summary: warmup={[round(x, 2) for x in warmup_durations]} "
-                f"formal={[round(x, 2) for x in f_durs]} median={med_dur:.2f}s "
-                f"({winner['request_throughput']:.2f} req/s) spread={spread_pct:.2f}%",
-            )
-            return 0
-
-        if args.profile_only:
-            # Earlier prefixes can be evicted by the other scenario. Prime a new
-            # salt outside the capture, without replaying a performance batch.
-            smoke, options, body_head, common = await prepare(session)
-            if smoke['errors']:
-                smoke.update(profiling=True, traces=[], profiler={})
-                save_batch(smoke, None, args.output_file, smoke_log)
-                return 1
-        else:
-            passed, smoke, options, body_head, common = await execute_unprofiled_round(
-                session, args.smoke_output_file,
+    if args.bench_only and (args.warmup_rounds > 0 or args.formal_rounds > 1):
+        warmup_durations = []
+        for w_idx in range(args.warmup_rounds):
+            w_out = args.warmup_output_file or args.smoke_output_file.with_name(f'warmup_round_{w_idx + 1}.json')
+            passed, rep, _, _, _ = await execute_unprofiled_round(
+                session, w_out, f'warmup {w_idx + 1}/{args.warmup_rounds}',
             )
             if not passed:
-                log(smoke_log, 'Unprofiled batch failed')
+                log(smoke_log, f'Warmup round {w_idx + 1} failed')
                 return 1
-            if args.bench_only:
-                return 0
+            warmup_durations.append(rep['duration'])
 
-        prof_log = args.output_file.with_name('bench.log')
-        if not cached:
-            options['cache_salt'] = common['cache_salt'] = uuid.uuid4().hex
-            body_head = stream_head(options)
-        lifecycle = {}
-        prof = dict(common, profiling=True, warmup=smoke['warmup'], profiler=lifecycle, traces=[], errors=[])
-        trace_glob = '*.pt.trace.json*'
-        existing = set(args.trace_dir.glob(trace_glob))
-        prof_batch = None
-        try:
-            await profile(session, base_url, 'start_profile', lifecycle, prof_log)
-            # The worker caps collection. Drain all requests before the next scenario.
-            prof_batch = await run_batch(session, args, completions, body_head,
-                                         prof_suffixes, prof_log)
-        except (Exception, asyncio.CancelledError) as error:
-            prof['errors'].append(f'profiled batch: {type(error).__name__}: {error}')
-        finally:
-            # A failed start response can still leave workers profiling.
-            await stop_and_flush(session, base_url, prof, prof_log)
+        formal_reports = []
+        for f_idx in range(args.formal_rounds):
+            f_out = args.smoke_output_file.with_name(f'formal_round_{f_idx + 1}.json')
+            passed, rep, _, _, _ = await execute_unprofiled_round(
+                session, f_out, f'formal {f_idx + 1}/{args.formal_rounds}',
+            )
+            if not passed:
+                save_json(args.smoke_output_file, rep)
+                log(smoke_log, f'Formal round {f_idx + 1} failed')
+                return 1
+            formal_reports.append(rep)
+
+        ordered = sorted(formal_reports, key=lambda r: r['request_throughput'])
+        winner = dict(ordered[len(ordered) // 2])
+        f_durs = [r['duration'] for r in formal_reports]
+        f_rps = [r['request_throughput'] for r in formal_reports]
+        f_ttft = [r['mean_ttft_ms'] for r in formal_reports]
+        med_dur = winner['duration']
+        spread_pct = ((max(f_durs) - min(f_durs)) / med_dur * 100.0) if med_dur else 0.0
+        winner['multi_round'] = {
+            'warmup_rounds': args.warmup_rounds,
+            'formal_rounds': args.formal_rounds,
+            'warmup_durations': warmup_durations,
+            'formal_durations': f_durs,
+            'formal_rps': f_rps,
+            'formal_mean_ttft_ms': f_ttft,
+            'median_duration': med_dur,
+            'median_rps': winner['request_throughput'],
+            'spread_pct': spread_pct,
+        }
+        save_json(args.smoke_output_file, winner)
+        log(
+            smoke_log,
+            f"Multi-round summary: warmup={[round(x, 2) for x in warmup_durations]} "
+            f"formal={[round(x, 2) for x in f_durs]} median={med_dur:.2f}s "
+            f"({winner['request_throughput']:.2f} req/s) spread={spread_pct:.2f}%",
+        )
+        return 0
+
+    if args.profile_only:
+        # Earlier prefixes can be evicted by the other scenario. Prime a new
+        # salt outside the capture, without replaying a performance batch.
+        smoke, options, body_head, common = await prepare(session)
+        if smoke['errors']:
+            smoke.update(profiling=True, traces=[], profiler={})
+            save_batch(smoke, None, args.output_file, smoke_log)
+            return 1
+    else:
+        passed, smoke, options, body_head, common = await execute_unprofiled_round(
+            session, args.smoke_output_file,
+        )
+        if not passed:
+            log(smoke_log, 'Unprofiled batch failed')
+            return 1
+        if args.bench_only:
+            return 0
+
+    prof_log = args.output_file.with_name('bench.log')
+    if not cached:
+        options['cache_salt'] = common['cache_salt'] = uuid.uuid4().hex
+        body_head = stream_head(options)
+    lifecycle = {}
+    prof = dict(common, profiling=True, warmup=smoke['warmup'], profiler=lifecycle, traces=[], errors=[])
+    trace_glob = '*.pt.trace.json*'
+    existing = set(args.trace_dir.glob(trace_glob))
+    prof_batch = None
+    try:
+        await profile(session, base_url, 'start_profile', lifecycle, prof_log)
+        # The worker caps collection. Drain all requests before the next scenario.
+        prof_batch = await run_batch(session, args, completions, body_head,
+                                     prof_suffixes, prof_log)
+    except (Exception, asyncio.CancelledError) as error:
+        prof['errors'].append(f'profiled batch: {type(error).__name__}: {error}')
+    finally:
+        # A failed start response can still leave workers profiling.
+        await stop_and_flush(session, base_url, prof, prof_log)
 
     prof['trace_dir'] = str(args.trace_output_dir or args.trace_dir)
     prof['expected_steps'] = PROFILE_STEPS
@@ -466,22 +462,33 @@ def save_batch(report, batch, output_file, log_path):
     return report['passed']
 
 
-async def run(args, tokens):
+async def run(cases, tokens):
     loop = asyncio.get_running_loop()
     task = asyncio.current_task()
     loop.add_signal_handler(signal.SIGTERM, task.cancel)
     try:
-        return await benchmark(args, tokens)
+        first = cases[0]
+        async with aiohttp.ClientSession(
+            headers={'Content-Type': 'application/json'},
+            connector=aiohttp.TCPConnector(limit=first.max_concurrency),
+            timeout=aiohttp.ClientTimeout(total=first.timeout),
+        ) as session:
+            for args in cases:
+                status = await benchmark(args, tokens, session)
+                if status:
+                    return status
+            return 0
     finally:
         loop.remove_signal_handler(signal.SIGTERM)
 
 
-def main():
+def parse_case(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base-url', required=True)
     parser.add_argument('--model', required=True, help='Local model/tokenizer path')
     parser.add_argument('--served-model-name', required=True)
-    for name in ('input-len', 'cached-tokens', 'num-prompts', 'max-concurrency', 'seed', 'timeout'):
+    for name in ('input-len', 'cached-tokens', 'num-prompts', 'max-concurrency', 'output-len',
+                 'seed', 'timeout'):
         parser.add_argument('--' + name, type=int, required=True)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--profile-only', action='store_true', help='Prepare a fresh cache and capture one diagnostic batch')
@@ -495,7 +502,11 @@ def main():
     parser.add_argument('--trace-dir', type=Path)
     parser.add_argument('--trace-output-dir', type=Path, help='Move only newly exported traces here')
     parser.add_argument('--server-log', help=argparse.SUPPRESS)  # Legacy client invocations.
-    args = parser.parse_args()
+    parser.add_argument('--next-case', nargs=argparse.REMAINDER,
+                        help='Run another performance case with the same server and tokenizer')
+    args = parser.parse_args(argv)
+    if args.next_case is not None and (not args.bench_only or not args.next_case):
+        parser.error('--next-case requires --bench-only and another set of case options')
     if not args.profile_only and not args.smoke_output_file:
         parser.error('Performance requires --smoke-output-file')
     if args.warmup_rounds < 0 or args.formal_rounds < 1:
@@ -505,14 +516,31 @@ def main():
         parser.error('Profiling requires --output-file, --trace-dir and positive --expected-traces')
     if not (0 <= args.cached_tokens < args.input_len and args.num_prompts > 0
             and 0 < args.max_concurrency <= args.num_prompts
+            and args.output_len > 0
             and args.timeout > 0):
         parser.error('Invalid token, batch, trace or timeout settings')
+    return args
+
+
+def main():
+    first = parse_case()
+    cases = [first]
+    if first.next_case:
+        second = parse_case(['--base-url', first.base_url, '--model', first.model,
+                             '--served-model-name', first.served_model_name, '--bench-only', *first.next_case])
+        shared = ('model', 'base_url', 'served_model_name', 'max_concurrency', 'timeout')
+        if second.next_case or any(getattr(second, key) != getattr(first, key) for key in shared):
+            raise ValueError('Both cases must share the server, model, concurrency and timeout')
+        if second.smoke_output_file.parent == first.smoke_output_file.parent:
+            raise ValueError('Each performance case needs a separate result directory')
+        cases.append(second)
+
     from vllm.tokenizers import get_tokenizer
 
-    tokenizer = get_tokenizer(args.model)
+    tokenizer = get_tokenizer(first.model)
     special_ids = set(tokenizer.all_special_ids)
     tokens = [token for token in range(tokenizer.vocab_size) if token not in special_ids]
-    return asyncio.run(run(args, tokens))
+    return asyncio.run(run(cases, tokens))
 
 
 if __name__ == '__main__':

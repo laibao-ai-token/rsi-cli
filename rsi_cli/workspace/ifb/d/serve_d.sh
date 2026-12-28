@@ -41,7 +41,7 @@ ifb_configure_rdma 13.13.3
 export run_mode
 
 rsipod_keep_running=0
-if [[ ( ${run_mode} == test_prof_d || ${run_mode} == prof_d || ${run_mode} == bench_d ) && ${IFB_RSIPOD:-0} == 1 ]]; then
+if [[ ( ${run_mode} == test_prof_d || ${run_mode} == prof_d || ${run_mode} == test_d ) && ${IFB_RSIPOD:-0} == 1 ]]; then
   rsipod_keep_running=1
 fi
 export rsipod_keep_running
@@ -55,9 +55,8 @@ export rsipod_enabled
 d_model_path=/model/DeepSeek-V4.1-Flash-1017-Channel-INT4-w4a8-wo_a-markov_head-lm_head
 [[ -f ${d_model_path}/config.json ]] || ifb_die "找不到权重：${d_model_path}"
 export d_model_path
-# 1 = 起服前顺序读一遍权重预热页缓存（实测顺序读 ~5.4 GB/s）。
-PRELOAD_WEIGHTS=1
-export PRELOAD_WEIGHTS
+# 默认直接加载权重，设为 1 可在起服前顺序预读全部分片。
+export PRELOAD_WEIGHTS="${PRELOAD_WEIGHTS:-0}"
 
 serve() {
   local -a mode_args=()
@@ -109,7 +108,7 @@ serve() {
         --kv-transfer-config '{"kv_connector":"MooncakeConnector","kv_role":"kv_consumer"}'
       )
       ;;
-    prof_d|test_prof_d|bench_d|rsipod_d|rsipod_graph_d|rsipod_control_d|rsipod_live)
+    prof_d|test_prof_d|test_d|rsipod_d|rsipod_graph_d|rsipod_control_d|rsipod_live)
       mode_args=(
         --speculative-config '{"method":"dspark","num_speculative_tokens":5,"moe_backend":"deep_gemm","rejection_sample_method":"synthetic","synthetic_acceptance_rates":[0.6,0.6,0.6,0.6,0.6],"enable_adaptive_verification":false}'
         --kv-transfer-config '{"kv_connector":"DecodeBenchConnector","kv_role":"kv_both","kv_load_failure_policy":"fail","kv_connector_extra_config":{"fill_mean":0.0,"fill_std":0.0}}'

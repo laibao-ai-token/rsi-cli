@@ -68,7 +68,7 @@ ifb_init() {
   elif [[ ${script_path} == "${dir}/ifb/d/"* ]]; then
     case "${run_mode}" in
       rsipod_live|rsipod_d|rsipod_graph_d) ifb_require_dp ;;
-      bench_d|prof_d|test_prof_d) if [[ ${IFB_RSIPOD:-0} == 1 ]]; then ifb_require_dp; fi ;;
+      test_d|prof_d|test_prof_d) if [[ ${IFB_RSIPOD:-0} == 1 ]]; then ifb_require_dp; fi ;;
     esac
   fi
   run_root="${dir}/verification/ifb/${run_mode}"
@@ -123,10 +123,10 @@ PY_METADATA
 
 # 读取本机网卡和 RDMA 设备。P、D 可分别指定 Gloo 优先网段。
 # 预热权重页缓存：DP/PCP 下每个 rank 都会读整份权重，冷缓存时重复盘读很慢。
-# 各入口在 serve() 里调用 ifb_preload_weights "<模型目录>"；PRELOAD_WEIGHTS=0 关闭。
+# 各入口在 serve() 里调用 ifb_preload_weights "<模型目录>"；PRELOAD_WEIGHTS=1 开启。
 ifb_preload_weights() {
   local dir=${1:?需要模型目录}
-  [[ ${PRELOAD_WEIGHTS:-1} == 1 ]] || return 0
+  [[ ${PRELOAD_WEIGHTS:-0} == 1 ]] || return 0
   [[ -d ${dir} ]] || { printf 'PRELOAD: 目录不存在 %s\n' "${dir}" >&2; return 1; }
   # 用 -e 判断逐个收集，避免 glob 无匹配时把通配符当成文件名。
   local -a shards=() f

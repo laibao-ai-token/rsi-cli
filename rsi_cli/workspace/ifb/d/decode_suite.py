@@ -2,13 +2,14 @@
 
 import json
 import math
+import multiprocessing
 import os
 import signal
 import statistics
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import NamedTuple
 from urllib.request import Request, urlopen
@@ -20,17 +21,16 @@ class Scenario(NamedTuple):
     input_len: int
     concurrency: int
     prompts: int
+    output_len: int = 1024
 
     @property
     def name(self):
-        return f"{self.input_len // 1024}k_c{self.concurrency}"
+        return f"{self.input_len // 1024}k_c{self.concurrency}_out{self.output_len}"
 
 
 SCENARIOS = (
-    Scenario(4096, 16, 48),
-    Scenario(4096, 64, 96),
-    Scenario(131072, 64, 96),
-    Scenario(4096, 128, 192),
+    Scenario(4096, 16, 48, 1024),
+    Scenario(131072, 64, 96, 1024),
 )
 METRICS = ('mean_tpot_ms', 'p95_tpot_ms', 'p95_itl_ms', 'output_throughput', 'request_throughput')
 BASE_URL = 'http://127.0.0.1:6543'
@@ -88,24 +88,55 @@ def load_batch(directory, case, output_len):
     return result
 
 
-def run_round(common, directory, case, output_len, *, warmup=False):
+def benchmark_round(args, directory):
+    # The worker keeps imports warm. Parse fresh arguments for every dataset.
+    with (directory / 'bench.log').open('w', buffering=1) as log, redirect_stdout(log), redirect_stderr(log):
+        try:
+            from vllm.benchmarks.serve import add_cli_args, main
+            from vllm.utils.argparse_utils import FlexibleArgumentParser
+
+            parser = FlexibleArgumentParser(prog='vllm bench serve')
+            add_cli_args(parser)
+            print(f'benchmark worker pid={os.getpid()}')
+            main(parser.parse_args(args))
+        except SystemExit as exc:
+            raise RuntimeError(f'benchmark exited with status {exc.code}') from exc
+
+
+def run_round(common, directory, case, output_len, *, warmup=False, worker=None):
     args = command(common, directory, case, output_len, warmup=warmup)
-    with client(args, directory) as proc:
-        if proc.wait(timeout=TIMEOUT):
-            raise RuntimeError(f'Benchmark failed, see {directory}/bench.log')
+    timeout = int(os.environ.get('IFB_DECODE_ROUND_TIMEOUT_S', TIMEOUT))
+    if worker is None:
+        with client(args, directory) as proc:
+            if proc.wait(timeout=timeout):
+                raise RuntimeError(f'Benchmark failed, see {directory}/bench.log')
+    else:
+        status = 1
+        try:
+            options = args[args.index('serve') + 1:]
+            worker.apply_async(benchmark_round, (options, directory)).get(timeout)
+            status = 0
+        except multiprocessing.TimeoutError as exc:
+            status = 124
+            raise TimeoutError(f'{directory}: benchmark exceeded {timeout}s') from exc
+        finally:
+            (directory / 'bench.exit').write_text(f'{status}\n')
     return load_batch(directory, case, output_len)
 
 
-def performance(common, root, case, mode):
+def performance(common, root, case, mode, *, warmup_only=False, worker=None):
     directory = root / 'performance' / case.name
     if os.environ.get('BENCH_WARMUP', '1') == '1':
         warm = Scenario(case.input_len, int(os.getenv('BENCH_WARMUP_CONCURRENCY', case.concurrency)),
-                        int(os.getenv('BENCH_WARMUP_PROMPTS', case.concurrency)))
-        run_round(common, directory / 'warmup', warm, int(os.getenv('BENCH_WARMUP_OUTPUT_LEN', 32)),
-                  warmup=True)
+                        int(os.getenv('BENCH_WARMUP_PROMPTS', case.concurrency)), case.output_len)
+        run_round(common, directory / 'warmup', warm,
+                  int(os.getenv('BENCH_WARMUP_OUTPUT_LEN', case.output_len)),
+                  warmup=True, worker=worker)
+    if warmup_only:
+        return None
     rounds = []
     for number in range(1, 4):
-        result = run_round(common, directory / f'round_{number}', case, 1024)
+        result = run_round(common, directory / f'round_{number}', case, case.output_len, worker=worker)
         for key in METRICS:
             if not math.isfinite(result[key]) or result[key] < 0:
                 raise ValueError(f'{case.name}: invalid {key} in round {number}')
@@ -113,8 +144,8 @@ def performance(common, root, case, mode):
     medians = {key: statistics.median(r[key] for r in rounds) for key in METRICS}
     print(f'{case.name} medians: {medians}')
     # Keep one internally consistent, unprofiled 128K batch for legacy readers.
-    if case.name == '128k_c64':
-        output = root / 'bench_result.json' if mode == 'bench_d' else root / 'test/test_result.json'
+    if case.name == '128k_c64_out1024':
+        output = root / 'test/test_result.json'
         output.parent.mkdir(exist_ok=True)
         save(output, next(r for r in rounds if r['mean_tpot_ms'] == medians['mean_tpot_ms']))
     return medians
@@ -193,41 +224,51 @@ def capture(proc, root, directory, case, baseline):
     return inspect_window(dest, case.concurrency)
 
 
-def profile_case(common, root, case):
-    for output_len in (256, 512):
-        directory = root / 'prof' / case.name / f'out{output_len}'
-        args = command(common, directory, case, output_len)
-        baseline = drain()
-        with client(args, directory) as proc:
-            window = capture(proc, root, directory, case, baseline)
-            # Only the diagnostic batch may end early, after the trace is checked.
-            if not window['ok']:
-                proc.wait(timeout=TIMEOUT)
-            status = proc.poll()
-            if status is not None:
-                if status:
-                    raise RuntimeError(f'Profile workload failed, see {directory}/bench.log')
-                load_batch(directory, case, output_len)
-            window.update(output_len=output_len, ended_early=status is None)
-        drain()
-        save(directory / 'window.json', window)
-        if window['ok']:
-            print(f'{case.name}: verified 8 ranks x 5 steps at out{output_len}')
-            return str(directory.relative_to(root) / 'window.json')
-        print(f'{case.name} out{output_len}: {window["reason"]}')
-    raise RuntimeError(f'{case.name}: no valid steady window at out256 or out512')
+def profile_case(common, root, case, output_len=None):
+    output_len = case.output_len if output_len is None else output_len
+    directory = root / 'prof' / case.name / f'out{output_len}'
+    args = command(common, directory, case, output_len)
+    baseline = drain()
+    with client(args, directory) as proc:
+        window = capture(proc, root, directory, case, baseline)
+        # Only the diagnostic batch may end early, after the trace is checked.
+        if not window['ok']:
+            proc.wait(timeout=TIMEOUT)
+        status = proc.poll()
+        if status is not None:
+            if status:
+                raise RuntimeError(f'Profile workload failed, see {directory}/bench.log')
+            load_batch(directory, case, output_len)
+        window.update(output_len=output_len, ended_early=status is None)
+    drain()
+    save(directory / 'window.json', window)
+    if window['ok']:
+        print(f'{case.name}: verified 8 ranks x 5 steps at out{output_len}')
+        return str(directory.relative_to(root) / 'window.json')
+    print(f'{case.name} out{output_len}: {window["reason"]}')
+    raise RuntimeError(f'{case.name}: no valid steady window at out{output_len}')
 
 
 def run(mode, root, common):
     summary = {'mode': mode, 'completed': False, 'performance': {}, 'profiles': {}}
     try:
-        requested = os.getenv('IFB_DECODE_SCENARIOS') if mode == 'bench_d' else None
-        cases = json.loads(requested) if requested else {c.name: tuple(c) for c in SCENARIOS}
-        for name, shape in cases.items():
-            summary['performance'][name] = performance(common, root, Scenario(*shape), mode)
-            save(root / 'summary.json', summary)
-        if mode == 'test_prof_d':
-            for case in SCENARIOS:
+        shapes = json.loads(os.getenv('IFB_DECODE_SCENARIOS', '{}'))
+        cases = {name: Scenario(*shape) for name, shape in shapes.items()}
+        if not cases:
+            cases = {case.name: case for case in SCENARIOS}
+        if mode == 'prof_d':
+            for case in cases.values():
+                performance(common, root, case, mode, warmup_only=True)
+                save(root / 'summary.json', summary)
+        elif mode in ('test_d', 'test_prof_d'):
+            reuse = os.getenv('IFB_DECODE_REUSE_CLIENT') == '1'
+            with multiprocessing.get_context('spawn').Pool(1) if reuse else nullcontext() as worker:
+                for name, case in cases.items():
+                    summary['performance'][name] = performance(common, root, case, mode, worker=worker)
+                    save(root / 'summary.json', summary)
+        if mode in ('prof_d', 'test_prof_d'):
+            for case in cases.values():
+                case = case._replace(output_len=int(os.getenv('BENCH_PROFILE_OUTPUT_LEN', case.output_len)))
                 summary['profiles'][case.name] = profile_case(common, root, case)
                 save(root / 'summary.json', summary)
         summary['completed'] = True

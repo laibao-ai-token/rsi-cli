@@ -44,9 +44,8 @@ export LD_LIBRARY_PATH="/public2/home/laibao/hyhal-lib-share:/opt/dtk/.hyhal/lib
 
 # 极致优化权重（Channel INT4 + INT8 wo_a/lm_head/markov_head），挂在容器的 /model 下。
 export p_model_path="/model/DeepSeek-V4.1-Flash-1017-Channel-INT4-w4a8-wo_a-markov_head-lm_head"
-# 温重启用 0，跳过权重预读，由 vLLM 正常加载。冷启动可设 1，先顺序读一遍权重以填页缓存。
-PRELOAD_WEIGHTS=0
-export PRELOAD_WEIGHTS
+# 默认直接加载权重，设为 1 可在起服前顺序预读全部分片。
+export PRELOAD_WEIGHTS="${PRELOAD_WEIGHTS:-0}"
 p_assets="${adapter_root%/*}/workspace/ifb/assets/prof_p"
 # Cookbook 2026-12-22 附件的 EP8 R64 静态 EPLB 映射，仅将 model_name 改为容器内 /model 路径。
 export expert_map_path="${p_assets}/P_static64.ds2.c5.vllm.json"

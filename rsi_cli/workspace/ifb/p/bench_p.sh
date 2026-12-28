@@ -1,23 +1,24 @@
 #!/bin/bash
-# 用法：bash ifb/p/bench_p.sh {acc_p|bench_p|bench_p_suite|prof_p|test_p|test_prof_p|rsipod_p}
-# bench_p 使用 64K 无采样批次，不抓 trace，不留服。
+# 用法：bash ifb/p/bench_p.sh {acc_p|prof_p|test_p|test_prof_p|rsipod_p}
 # 服务定义在 serve_p.sh，这里只放请求配置和分派。
 # test_prof_p 单次起服，依次跑 64K 和 4K，各自 1 预热 + 3 正式全部落盘后再依次采样。
+# prof_p 直接对双场景采样；test_p 只做双场景性能测试，不做采样。
 set -euo pipefail
 
 mode="${1:-}"
 case "${mode}" in
-  acc_p|bench_p|bench_p_suite|prof_p|test_p|test_prof_p|rsipod_p) ;;
-  acc|bench|prof|test|test_prof) mode="${mode}_p" ;;
-  *) echo "用法: bash $0 {acc_p|bench_p|bench_p_suite|prof_p|test_p|test_prof_p|rsipod_p}" >&2; exit 1 ;;
+  acc_p|prof_p|test_p|test_prof_p|rsipod_p) ;;
+  acc|prof|test|test_prof) mode="${mode}_p" ;;
+  *) echo "用法: bash $0 {acc_p|prof_p|test_p|test_prof_p|rsipod_p}" >&2; exit 1 ;;
 esac
 
-source "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/../runtime.sh"
-ifb_init "${BASH_SOURCE[0]}" "${mode}"
-shift
-if [[ $mode == bench_p_suite && ( $# == 0 || $(( $# % 9 )) != 0 ) ]]; then
-  ifb_die 'bench_p_suite 需要由 verify run 传入场景参数。'
+client_script=$(realpath -e "${BASH_SOURCE[0]}")
+workspace_script=$client_script
+if [[ -n ${2:-} ]]; then
+  workspace_script=$(realpath -e "$2")
 fi
+source "$(dirname "$workspace_script")/../runtime.sh"
+ifb_init "$workspace_script" "$mode"
 
 export BENCH_PROFILE=0
 if [[ $mode == prof_p || $mode == test_prof_p ]]; then
@@ -25,8 +26,11 @@ if [[ $mode == prof_p || $mode == test_prof_p ]]; then
 fi
 # 默认保留原 test_prof_p 的留服行为，IFB_RSIPOD=0 可关闭。
 export IFB_RSIPOD="${IFB_RSIPOD:-1}"
+# Older Lane scripts hardcode the preload flag when sourced.
+requested_preload=${PRELOAD_WEIGHTS:-0}
 source "$(dirname "${script_path}")/serve_p.sh"
-cp -- "${script_path}" "$(dirname "${script_path}")/serve_p.sh" "${run_dir}/"
+export PRELOAD_WEIGHTS="$requested_preload"
+cp -- "$client_script" "$(dirname "${script_path}")/serve_p.sh" "${run_dir}/"
 
 ### 请求
 # 精度评测
@@ -45,81 +49,23 @@ acc_cmd=(
   --seed 42
 )
 
-# 压测：采集开启时，客户端负责调用 /start_profile 和 /stop_profile。
-test_result_dir="${run_dir}"
-prof_result_dir="${run_dir}"
-bench_profiler_args=()
-if [[ "${BENCH_PROFILE}" == 1 ]]; then
-  bench_profiler_args=(--profile)
-fi
-bench_cmd=(
-  vllm bench serve
-  --backend openai
-  --host 127.0.0.1
-  --port 1659
-  --endpoint /v1/completions
-  --model dsv41-flash
-  --tokenizer "${p_model_path}"
-  --dataset-name random
-  --random-input-len 32768
-  --random-output-len 10
-  --num-prompts 1
-  --num-warmups 4
-  --max-concurrency 1
-  --ignore-eos
-  --temperature 0
-  "${bench_profiler_args[@]}"
-  --disable-tqdm
-  --save-result
-  --result-dir "${prof_result_dir}"
-  --result-filename bench_result.json
-)
-if [[ "${mode}" == prof_p ]]; then
-  printf '%s\n' "${bench_cmd[@]}" > "${run_dir}/bench_cmd.txt"
-fi
-
-# 冒烟：4k 输入 / 10 输出、128 条、并发 16（DP8 下每卡 2），不采 profiler。
-test_cmd=(
-  vllm bench serve
-  --backend openai
-  --host 127.0.0.1
-  --port 1659
-  --endpoint /v1/completions
-  --model dsv41-flash
-  --tokenizer "${p_model_path}"
-  --dataset-name random
-  --random-input-len 4096
-  --random-output-len 10
-  --num-prompts 128
-  --max-concurrency 16
-  --ignore-eos
-  --temperature 0
-  --disable-tqdm
-  --save-result
-  --result-dir "${test_result_dir}"
-  --result-filename test_result.json
-)
-
-# A single client runs all warmup/formal rounds for each scenario.
-if [[ $mode == bench_p || $mode == bench_p_suite || $mode == test_prof_p ]]; then
-  cp -- "$(dirname "${script_path}")/bench_prefix90.py" "$run_dir/"
+# 64K 和 4K 两个正式场景统一由前缀客户端执行。
+if [[ $mode == prof_p || $mode == test_p || $mode == test_prof_p ]]; then
+  cp -- "$(dirname "$client_script")/bench_prefix90.py" "$run_dir/"
   prefix_client=(
     python3 -u "$run_dir/bench_prefix90.py"
     --base-url http://127.0.0.1:1659 --model "$p_model_path" --served-model-name dsv41-flash
   )
 fi
 
-run_performance() {
-  local name=$1 out=$2
-  shift 2
-  local -a cmd=(
-    "${prefix_client[@]}" --bench-only
+performance_args() {
+  local dir=$1
+  shift
+  case_args=(
     --input-len "$1" --cached-tokens "$2" --num-prompts "$3" --max-concurrency "$4"
-    --seed "$5" --timeout "$6" --warmup-rounds "$7" --formal-rounds "$8"
-    --warmup-output-file "${out%/*}/warmup_result.json" --smoke-output-file "$out"
+    --output-len "$5" --seed "$6" --timeout "$7" --warmup-rounds 1 --formal-rounds 3
+    --warmup-output-file "$dir/warmup_result.json" --smoke-output-file "$dir/smoke_result.json"
   )
-  printf '%s\n' "${cmd[@]}" > "${out%/*}/bench_cmd.txt"
-  ifb_run_client "$name" "${cmd[@]}"
 }
 
 run_profile() {
@@ -127,13 +73,26 @@ run_profile() {
   local -a cmd=(
     "${prefix_client[@]}" --profile-only
     --input-len "$3" --cached-tokens "$4" --num-prompts "$5" --max-concurrency "$6"
-    --seed "$7" --timeout "$8" --expected-traces 8 --trace-dir "$run_dir/torch_profiler"
+    --output-len "$7" --seed "$8" --timeout "$9" --expected-traces 8
+    --trace-dir "$run_dir/torch_profiler"
     --output-file "$dir/prof/bench_result.json"
   )
   if [[ $dir != "$run_dir" ]]; then
     cmd+=(--trace-output-dir "$dir/torch_profiler")
   fi
   printf '%s\n' "${cmd[@]}" > "$dir/prof_client_cmd.txt" || return 2
+  ifb_run_client "$name" "${cmd[@]}"
+}
+
+run_warmup() {
+  local name=$1 dir=$2
+  shift 2
+  local -a cmd=(
+    "${prefix_client[@]}" --bench-only
+    --input-len "$1" --cached-tokens "$2" --num-prompts "$3" --max-concurrency "$4"
+    --output-len "$5" --seed "$6" --timeout "$7" --smoke-output-file "$dir/warmup_result.json"
+  )
+  printf '%s\n' "${cmd[@]}" > "$dir/warmup_cmd.txt"
   ifb_run_client "$name" "${cmd[@]}"
 }
 
@@ -163,12 +122,8 @@ if [[ "${mode}" == rsipod_p ]]; then
   cp -- "${trial_client}" "${run_dir}/"
 fi
 
-# ---- 固定执行 ----
-if [[ "${mode}" == test_p ]]; then
-  ((${#test_cmd[@]} > 0)) || ifb_die '请先填写 test_cmd。'
-fi
 if [[ ${IFB_CLIENT_ONLY:-0} == 1 ]]; then
-  [[ $mode == bench_p_suite ]] || ifb_die '仅性能验证可复用服务'
+  [[ $mode == test_p ]] || ifb_die '仅性能验证可复用服务'
 else
   ifb_start
 fi
@@ -176,41 +131,39 @@ case "${mode}" in
   acc_p)
     ifb_run_client eval "${acc_cmd[@]}"
     ;;
-  bench_p)
-    warmups=1
-    if [[ ${BENCH_WARMUP:-1} == 0 ]]; then warmups=0; fi
-    run_performance bench_serve "$run_dir/bench_result.json" 65536 58880 64 16 42 900 "$warmups" "${BENCH_FORMAL_ROUNDS:-3}"
-    ;;
-  bench_p_suite)
-    while (( $# )); do
-      [[ $1 =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || ifb_die '无效场景名称'
-      mkdir -- "$run_dir/$1"
-      run_performance "$1" "$run_dir/$1/bench_result.json" "${@:2:8}"
-      shift 9
-    done
-    ;;
   prof_p)
-    ifb_run_client bench_serve "${bench_cmd[@]}"
-    ;;
-  test_p)
-    ifb_run_client test "${test_cmd[@]}"
-    ;;
-  test_prof_p)
-    long=(65536 58880 64 16 42 900)
-    short=(4096 0 128 16 42 900)
     mkdir -- "$run_dir/4k"
-    run_performance smoke_serve "$run_dir/smoke_result.json" "${long[@]}" 1 3
-    run_performance 4k/smoke_serve "$run_dir/4k/smoke_result.json" "${short[@]}" 1 3
-
-    # Freeze the probe log boundary before the first diagnostic request.
-    stat -c %s "$service_log" > "$run_dir/performance.complete"
-    echo 'IFB_PERFORMANCE_COMPLETE'
+    run_warmup warmup "$run_dir" 65536 58880 64 16 1 42 900
+    run_warmup 4k/warmup "$run_dir/4k" 4096 0 128 16 1 42 900
     mkdir -- "$run_dir/prof" "$run_dir/4k/prof" "$run_dir/4k/torch_profiler"
     rc=0
-    run_profile prof "$run_dir" "${long[@]}" || rc=$?
+    run_profile prof "$run_dir" 65536 58880 64 16 1 42 900 || rc=$?
     if (( rc > 1 )); then exit "$rc"; fi
-    run_profile 4k/prof "$run_dir/4k" "${short[@]}" || rc=$?
+    run_profile 4k/prof "$run_dir/4k" 4096 0 128 16 1 42 900 || rc=$?
     exit "$rc"
+    ;;
+  test_p|test_prof_p)
+    long=(65536 58880 64 16 1 42 900)
+    short=(4096 0 128 16 1 42 900)
+    mkdir -- "$run_dir/4k"
+    performance_args "$run_dir" "${long[@]}"
+    cmd=("${prefix_client[@]}" --bench-only "${case_args[@]}")
+    performance_args "$run_dir/4k" "${short[@]}"
+    cmd+=(--next-case "${case_args[@]}")
+    printf '%s\n' "${cmd[@]}" > "$run_dir/bench_cmd.txt"
+    ifb_run_client smoke_serve "${cmd[@]}"
+
+    # Freeze the probe log boundary after the performance stage.
+    stat -c %s "$service_log" > "$run_dir/performance.complete"
+    echo 'IFB_PERFORMANCE_COMPLETE'
+    if [[ $mode == test_prof_p ]]; then
+      mkdir -- "$run_dir/prof" "$run_dir/4k/prof" "$run_dir/4k/torch_profiler"
+      rc=0
+      run_profile prof "$run_dir" "${long[@]}" || rc=$?
+      if (( rc > 1 )); then exit "$rc"; fi
+      run_profile 4k/prof "$run_dir/4k" "${short[@]}" || rc=$?
+      exit "$rc"
+    fi
     ;;
   rsipod_p)
     ifb_run_client rsipod_trial "${rsipod_cmd[@]}"
