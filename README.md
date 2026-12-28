@@ -69,12 +69,14 @@ init 自动安装 Base 的 P/D 测试脚本。create 优先从 Base 复制对应
 ## 验证
 
     rsi verify init prefill batch1 --dry-run
-    rsi verify check-env --node nmz18 --container vllm_033_1126_laibao --gpu BW1101 --lock-mhz 1350
+    rsi verify check-env --node nmz18 --container vllm_033_1126_laibao
     rsi verify run --dir verify/batch1 --plan plan.yaml --dry-run
     rsi verify status --dir verify/batch1
     rsi verify gate --file ticket.json
 
 init 仅供 greedy 路线使用，在 worktrees_rsi/verify/<batch>/ 创建独立 Worktree 和命名分支 rsi/verify-p|d-<batch>，复制 IFB 并记录资产哈希。isolated 路线直接读取已有 Lane。run 读 plan.yaml（Prefill 默认加载 presets/prefill.yaml 双场景与合同），支持 --detach 脱离会话和 --resume 幂等续跑；每条候选独立写入 runs/<lane>/result.json，保留项以 Git commit trailer Verify-Lane 为单一事实源。gate 仅负责候选产出后的 dev_gain / bench / acc 验收决策，不处理建单查重。
+
+`check-env` 和每次 trial 前的环境检查读取资源池的节点状态，节点为 available 且容器在运行才继续；节点机型、显存与锁频由 `rsi resource` 维护，验证计划不再填写这些约束。
 
 ### Prefill 与 Decode 验证模式
 

@@ -40,10 +40,7 @@ def run_auxiliary(output_dir, plan, resume=False, apply=False, exec_trial=None, 
             record.update(verdict='SKIP', reason=unit.skip_reason or 'missing_lane')
         else:
             target = plan['target']
-            env = checker(target['node'], target['container'],
-                          require_gpu=target.get('require_gpu'),
-                          require_manual_mhz=target.get('require_manual_clock_mhz'),
-                          max_vram_pct=target.get('max_vram_pct', 5))
+            env = checker(target['node'], target['container'])
             if not env['ok']:
                 record.update(verdict='INCONCLUSIVE', reason='environment_blocked', details=env)
             else:

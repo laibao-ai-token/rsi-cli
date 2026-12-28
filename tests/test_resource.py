@@ -4,7 +4,15 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from rsi_cli.resource.pool import acquire, list_resources, refresh, register_node, release, status
+from rsi_cli.resource.pool import (
+    acquire,
+    list_resources,
+    refresh,
+    register_node,
+    release,
+    status,
+)
+from rsi_cli.resource.probe import parse_clock_info, parse_hy_smi
 
 
 class TestResourcePool(unittest.TestCase):
@@ -31,7 +39,7 @@ class TestResourcePool(unittest.TestCase):
         release(self.state, lease['lease_id'], owner='verify', now=100)
         self.assertEqual(list_resources(self.state, now=100)['resources'][0]['status'], 'available')
 
-    @patch('rsi_cli.node_probe.run_host')
+    @patch('rsi_cli.resource.probe.run_host')
     def test_node_probe_without_container(self, run_host):
         def respond(node, cmd, timeout):
             self.assertNotIn('docker', cmd)
@@ -49,6 +57,16 @@ class TestResourcePool(unittest.TestCase):
         self.assertEqual(first['free_gpus'], 8)
         self.assertEqual(second['reason'], 'gpu model mismatch')
         self.assertEqual(second['status'], 'unhealthy')
+
+    def test_parse_hy_smi_and_clock(self):
+        free_out = '\n'.join(f'{i} 35 120 0% 0% 0% 100W' for i in range(8))
+        self.assertTrue(parse_hy_smi(free_out)['ok'])
+        busy_out = free_out.replace('3 35 120 0% 0% 0%', '3 35 120 0% 0% 42%')
+        self.assertFalse(parse_hy_smi(busy_out)['ok'])
+        self.assertIn('HCU3=42%', parse_hy_smi(busy_out)['reason'])
+        self.assertFalse(parse_clock_info('GPU 0: auto\n1200 MHz', expected_mhz=1350)['ok'])
+        self.assertFalse(parse_clock_info('GPU 0: manual\n1200 MHz', expected_mhz=1350)['ok'])
+        self.assertTrue(parse_clock_info('GPU 0: manual\n1350 MHz', expected_mhz=1350)['ok'])
 
     def test_expired_lease_is_reclaimed(self):
         refresh(self.state, probe=self.probe, now=100)

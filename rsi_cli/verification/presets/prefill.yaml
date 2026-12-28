@@ -2,11 +2,6 @@ stage: prefill
 name: prefill_dual
 backend: cold
 
-target:
-  require_gpu: BW1101
-  require_manual_clock_mhz: 1350
-  max_vram_pct: 5
-
 scenarios:
   - name: s1_64k_hit90
     label: 64K/c16/90%

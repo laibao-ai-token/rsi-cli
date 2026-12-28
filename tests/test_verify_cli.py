@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
@@ -12,8 +13,6 @@ from rsi_cli import cli
 from rsi_cli.verification.harness import (
     check_env,
     check_probe,
-    parse_clock_info,
-    parse_hy_smi,
     run_queue,
     validate_contract,
 )
@@ -93,27 +92,28 @@ def _make_lane(root, stage, lane, vllm_value, untracked=None):
 
 
 class TestVerifyCore(unittest.TestCase):
-    def test_parse_hy_smi_and_clock(self):
-        free_out = '\n'.join(f'{i} 35 120 0% 0% 0% 100W' for i in range(8))
-        self.assertTrue(parse_hy_smi(free_out)['ok'])
-        busy_out = free_out.replace('3 35 120 0% 0% 0%', '3 35 120 0% 0% 42%')
-        self.assertFalse(parse_hy_smi(busy_out)['ok'])
-        self.assertIn('HCU3=42%', parse_hy_smi(busy_out)['reason'])
-        self.assertFalse(parse_clock_info('GPU 0: auto\n1200 MHz', expected_mhz=1350)['ok'])
-        self.assertFalse(parse_clock_info('GPU 0: manual\n1200 MHz', expected_mhz=1350)['ok'])
-        self.assertTrue(parse_clock_info('GPU 0: manual\n1350 MHz', expected_mhz=1350)['ok'])
+    def test_check_env_reads_resource_pool_and_container(self):
+        commands = []
 
-    def test_check_env_mock(self):
-        def ok_runner(node, cmd, timeout=15):
-            if 'hy-smi 2>' in cmd:
-                return subprocess.CompletedProcess(cmd, 0, '\n'.join(f'{i} 35 120 0% 0% 1% 100W' for i in range(8)), '')
-            if 'docker inspect' in cmd:
-                return subprocess.CompletedProcess(cmd, 0, 'true\n', '')
-            if 'showproductname' in cmd:
-                return subprocess.CompletedProcess(cmd, 0, 'BW1101 96G\n', '')
-            return subprocess.CompletedProcess(cmd, 0, 'manual 1350 MHz\n', '')
-        rep = check_env('nmz18', 'c', require_gpu='BW1101', require_manual_mhz=1350, runner=ok_runner)
-        self.assertTrue(rep['ok'])
+        def runner(node, cmd, timeout=15):
+            commands.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, 'true\n', '')
+
+        resources = [{'node': 'nmz18', 'status': 'available', 'reason': None}]
+        with patch('rsi_cli.verification.harness.list_resources',
+                   return_value={'resources': resources}):
+            rep = check_env('nmz18', 'c', runner=runner)
+            self.assertTrue(rep['ok'])
+            self.assertEqual(set(rep['checks']), {'resource', 'container'})
+            self.assertEqual(len(commands), 1)
+            self.assertIn('docker inspect', commands[0])
+            self.assertNotIn('hy-smi', commands[0])
+
+            stopped = subprocess.CompletedProcess('docker inspect', 0, 'false\n', '')
+            self.assertFalse(check_env('nmz18', 'c', runner=lambda *a, **k: stopped)['ok'])
+            missing = check_env('nmz99', 'c', runner=runner)
+            self.assertFalse(missing['ok'])
+            self.assertEqual(missing['checks']['resource']['status'], 'missing')
 
     def test_contract_and_probe(self):
         contract = {'completed': 64, 'failed': 0, 'wrong_usage': 0, 'min_cache_hit_pct': 89.0}
@@ -224,7 +224,7 @@ class TestVerifyWorkflow(unittest.TestCase):
             ],
         }), encoding='utf-8')
         plan = load_plan(plan_path)
-        self.assertEqual(plan['target']['require_gpu'], 'BW1101')
+        self.assertEqual(plan['target']['backend'], 'cold')
 
         def fake_exec(vdir, pl, label, env_map, add_cfg):
             if label == 'base':

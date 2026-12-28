@@ -10,7 +10,7 @@ import subprocess
 import time
 import uuid
 
-from ..node_probe import is_local_node
+from ..host import is_local_node
 from .unit import apply_unit, commit_unit, container_git_env, write_json_atomic
 
 

@@ -59,7 +59,9 @@ def load_plan(plan_path, *, mode=None, profile_after_perf=False, backend=None, s
     if backend not in ('cold', 'hot'):
         raise ValueError('backend 必须是 cold 或 hot')
     merged_target['backend'] = backend
-    merged_target.setdefault('max_vram_pct', 5)
+    for key in ('require_gpu', 'require_manual_clock_mhz', 'max_vram_pct'):
+        if key in merged_target:
+            raise ValueError(f'target.{key} 由资源池管理，请在 rsi resource acquire 时指定')
     if type(merged_target.setdefault('preload_weights', False)) is not bool:
         raise ValueError('target.preload_weights 必须为布尔值')
     if 'reuse_client' in merged_target:

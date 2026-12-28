@@ -25,12 +25,9 @@ def register(groups):
     p.add_argument('--dry-run', action='store_true')
     p.set_defaults(handler=cmd_init)
 
-    p = commands.add_parser('check-env', help='只读校验机型、manual 锁频、8 卡 VRAM 与容器状态')
+    p = commands.add_parser('check-env', help='只读校验资源池节点状态与容器运行状态')
     p.add_argument('--node', required=True)
     p.add_argument('--container', required=True)
-    p.add_argument('--gpu')
-    p.add_argument('--lock-mhz', type=int)
-    p.add_argument('--max-vram-pct', type=int, default=5)
     p.set_defaults(handler=cmd_check_env)
 
     p = commands.add_parser('run', help='执行隔离或串行累加验证；默认隔离')
@@ -69,13 +66,7 @@ def cmd_init(a):
 
 
 def cmd_check_env(a):
-    return check_env(
-        a.node,
-        a.container,
-        require_gpu=a.gpu,
-        require_manual_mhz=a.lock_mhz,
-        max_vram_pct=a.max_vram_pct,
-    )
+    return check_env(a.node, a.container)
 
 
 def cmd_run(a):

@@ -10,8 +10,9 @@ import statistics
 import subprocess
 import time
 
-from ..node_probe import is_local_node, probe_node, run_host
-from ..node_probe import parse_clock_info as parse_clock_info, parse_hy_smi as parse_hy_smi
+from ..host import is_local_node, run_host
+from ..paths import ROOT
+from ..resource.pool import default_state_path, list_resources
 from ..workspace.install_ifb import TEMPLATE
 from . import prefill
 from .unit import (
@@ -36,12 +37,20 @@ from .verdict import (
 )
 
 
-def check_env(node, container, require_gpu=None, require_manual_mhz=None, max_vram_pct=5, runner=None):
+def check_env(node, container, runner=None):
     run_cmd = runner or run_host
-    checks = probe_node(node, require_gpu, require_manual_mhz, max_vram_pct, runner=run_cmd)
     dock = run_cmd(node, f"docker inspect -f '{{{{.State.Running}}}}' {shlex.quote(container)} 2>/dev/null", timeout=15)
     running = dock.returncode == 0 and dock.stdout.strip() == 'true'
-    checks['container'] = {'ok': running, 'reason': 'running' if running else 'container not running'}
+    pool = list_resources(default_state_path(ROOT))['resources']
+    resource = next((row for row in pool if row['node'] == node), None)
+    checks = {
+        'resource': {
+            'ok': bool(resource and resource['status'] == 'available'),
+            'status': resource['status'] if resource else 'missing',
+            'reason': (resource or {}).get('reason') or 'available',
+        },
+        'container': {'ok': running, 'reason': 'running' if running else 'container not running'},
+    }
     return {'node': node, 'container': container, 'checks': checks,
             'ok': all(check['ok'] for check in checks.values())}
 
@@ -327,13 +336,7 @@ def _run_with_attempts(exec_fn, env_checker, verify_dir, plan, label, env_map, a
     target = plan['target']
     last_err = 'unknown'
     for _ in range(1 if plan['target']['backend'] == 'hot' else max_attempts):
-        env_res = env_checker(
-            target['node'],
-            target['container'],
-            require_gpu=target.get('require_gpu'),
-            require_manual_mhz=target.get('require_manual_clock_mhz'),
-            max_vram_pct=target.get('max_vram_pct', 5),
-        )
+        env_res = env_checker(target['node'], target['container'])
         if not env_res['ok']:
             return {'ok': False, 'env_blocked': True, 'error': env_res['checks'], 'scenarios': {}}
         trial = exec_fn(verify_dir, plan, label, env_map, add_cfg)
@@ -445,9 +448,7 @@ def _execute_queue(verify_dir, plan, manifest, resume, exec_fn, checker, session
         if any(lane not in unit_by_lane or unit_by_lane[lane].skip_reason for lane in kept_git):
             raise ValueError('热更计划缺少已保留的 Lane')
         target = plan['target']
-        result = checker(target['node'], target['container'], require_gpu=target.get('require_gpu'),
-                         require_manual_mhz=target.get('require_manual_clock_mhz'),
-                         max_vram_pct=target['max_vram_pct'])
+        result = checker(target['node'], target['container'])
         if not result['ok']:
             return {'stopped': True, 'reason': 'ENV_BLOCKED', 'details': result['checks'], 'exit_code': 2}
         session.start(kept_git)

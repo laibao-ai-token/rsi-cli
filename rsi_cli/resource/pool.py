@@ -9,13 +9,13 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
-from ..node_probe import probe_node
+from .probe import probe_node
 
 Probe = Callable[[dict], dict]
 
 
 def default_state_path(root: Path) -> Path:
-    return root / ".rsi" / "resources.db"
+    return root / "rsi" / ".rsi" / "resources.db"
 
 
 def _connect(path: Path) -> sqlite3.Connection:
