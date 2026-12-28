@@ -42,14 +42,21 @@ def schema(table):
     return fields
 
 
-def write(table, fields, versions, apply, record_id=None):
-    definitions = schema(table)
+def validate_fields(table, fields, definitions=None):
+    definitions = definitions or schema(table)
     for k, v in fields.items():
+        if k not in definitions:
+            raise ValueError('未知字段：' + k)
         f = definitions[k]
-        if f['type'] not in ('select', 'text', 'link', 'datetime'):
+        if f['type'] not in ('select', 'text', 'link', 'datetime', 'checkbox'):
             raise ValueError('禁止修改该字段：' + k)
-        if f['type'] == 'select' and set(v) - {o['name'] for o in f['options']}:
+        if f['type'] == 'select' and set(v or []) - {o['name'] for o in f['options']}:
             raise ValueError('无效选项：' + k)
+    return definitions
+
+
+def write(table, fields, versions, apply, record_id=None):
+    definitions = validate_fields(table, fields)
     plan = dict(table=table, record=record_id, fields=fields, versions=versions)
     key = digest(plan)
     if not apply:

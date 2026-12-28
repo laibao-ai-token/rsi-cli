@@ -62,7 +62,7 @@ def title_key(title):
     return norm(identity_title(title))
 
 
-def feishu(table, fields=None):
+def feishu(table, fields=None, raw=False):
     fields = fields or TABLES[table]
     cli = ["lark-cli", "base"]
     opts = ["--as", "user", "--base-token", BASE, "--table-id", table]
@@ -95,9 +95,10 @@ def feishu(table, fields=None):
             or meta.get("ignored_fields")
         ):
             raise ValueError("Incomplete Feishu snapshot")
-        for row in rows:
-            if row.get("状态") == ["Backlog"]:
-                row["状态"] = ["Todo"]
+        if not raw:
+            for row in rows:
+                if row.get("状态") == ["Backlog"]:
+                    row["状态"] = ["Todo"]
         return rows, meta["rev"]
 
 
@@ -278,16 +279,21 @@ def public(repo, topic):
     )
 
 
-def collect(a):
+def collect(a, snapshot=None):
     with ThreadPoolExecutor(max_workers=5) as pool:
-        jobs = {table: pool.submit(feishu, table) for table in TABLES}
+        data = {}
+        jobs = {}
+        if snapshot is None:
+            jobs = {table: pool.submit(feishu, table) for table in TABLES}
+        else:
+            data = {table: snapshot[key] for table, key in zip(TABLES, ("issues", "events"))}
         jobs["lanes"] = pool.submit(lanes, a)
         for name in sorted(set(a.repo)):
             jobs[name] = pool.submit(local_repo, a, name)
         if a.public_topic:
             for repo in ["vllm-project/vllm", "sgl-project/sglang"]:
                 jobs[repo] = pool.submit(public, repo, a.public_topic)
-        data, errors = {}, {}
+        errors = {}
         for source, job in jobs.items():
             try:
                 data[source] = job.result()

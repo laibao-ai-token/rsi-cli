@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import feishu as db, recall, templates
+from . import feishu as db, recall, store, templates
 
 TRANSITIONS = {
     'Todo': {'In Progress', 'Canceled'},
@@ -72,10 +72,10 @@ def check_parent(rows, ident, parent):
 def history(ticket, events):
     linked = [e for e in events if any(link['id'] == ticket['record_id']
                                       for link in e['关联工单'] or [])]
-    return sorted(linked, key=lambda e: (e['发生时间'] or '', e['record_id']))
+    return sorted(linked, key=lambda e: e['发生时间'] or '')
 
 
-def new_issue(a, rows, rev):
+def new_issue(a, rows, rev, snapshot):
     if not re.fullmatch(r'TRA-[1-9][0-9]*', a.id):
         raise ValueError('请指定 --id TRA-序号')
     fields = templates.validate(read(a.file), a.type)
@@ -86,7 +86,7 @@ def new_issue(a, rows, rev):
     if a.parent:
         fields['父工单'] = a.parent
     fields.update(工单编号=a.id, 状态=['Todo'], 项目=recall.PROJECT.name)
-    search = recall.collect(normalized(a, fields['标题']))
+    search = recall.collect(normalized(a, fields['标题']), snapshot=snapshot)
     if not search['complete'] or search['revisions'][0] != rev:
         raise ValueError('Recall 不完整或版本已变，请重试')
     hits = [i['id'] for i in search['issues']]
@@ -94,7 +94,7 @@ def new_issue(a, rows, rev):
         raise ValueError('请复核并以 --reason 说明增量：' + ', '.join(hits))
     if a.reason and a.reason.strip():
         fields['正文'] += '\n\n历史复用判断：' + a.reason.strip()
-    result = db.write(db.ISSUES, fields, [rev, db.digest(search)], a.apply)
+    result = store.write_issue(fields, [rev, db.digest(search)], a.apply, number=a.id, create=True)
     result['recall'] = search
     return result
 
@@ -133,7 +133,7 @@ def append(a, ticket, events, versions):
     if any(e['来源事件 ID'] == event_id for e in events):
         return dict(duplicate=True, event=event_id)
     fields['来源事件 ID'] = event_id
-    return db.write(db.EVENTS, fields, versions, a.apply)
+    return store.write_event(fields, versions, a.apply, issue_number=a.id)
 
 
 def execute(a):
@@ -145,16 +145,18 @@ def execute(a):
     if op == 'validate' and a.file:
         fields = templates.validate(read(a.file), a.type)
         return {'结构校验': '通过', '标题': fields['标题']}
-    if op == 'recall':
-        response = recall.collect(normalized(a, a.query))
-        if not response['complete']:
-            raise ValueError('检索未完成：' + str(response['errors']))
-        return recall.decide(response)
     if op == 'check':
         for table in db.FIELDS:
             db.schema(table)
-        return {'飞书只读连接及字段': '正常', '状态': db.STATES, '模板': list(templates.TYPES)}
-    rows, rev = recall.feishu(db.ISSUES, db.FIELDS[db.ISSUES])
+        return {'飞书只读连接及字段': '正常', '本地SQLite': store.stats(),
+                '状态': db.STATES, '模板': list(templates.TYPES)}
+    snapshot = store.snapshot()
+    rows, rev = snapshot['issues']
+    if op == 'recall':
+        response = recall.collect(normalized(a, a.query), snapshot=snapshot)
+        if not response['complete']:
+            raise ValueError('检索未完成：' + str(response['errors']))
+        return recall.decide(response)
     if op == 'list':
         keys = ('工单编号', '标题', '状态', '负责人', '父工单')
         return [{k: r[k] for k in keys} for r in rows
@@ -164,11 +166,11 @@ def execute(a):
                 and (not a.query or a.query.casefold() in (r['标题'] or '').casefold())
                 and (a.all or not r['已归档'])]
     if op == 'create':
-        return new_issue(a, rows, rev)
+        return new_issue(a, rows, rev, snapshot)
     ticket = locate(rows, required(a.id, '请提供工单编号或 --file'))
     if op == 'show':
         if a.history:
-            events, _ = recall.feishu(db.EVENTS, db.FIELDS[db.EVENTS])
+            events, _ = snapshot['events']
             return dict(ticket, history=history(ticket, events))
         return ticket
     if op == 'validate':
@@ -213,9 +215,9 @@ def execute(a):
             check_parent(rows, a.id, a.target)
         fields['父工单'] = None if a.remove else a.target
     else:
-        events, evrev = recall.feishu(db.EVENTS, db.FIELDS[db.EVENTS])
+        events, evrev = snapshot['events']
         linked = history(ticket, events)
         return append(a, ticket, linked, [rev, evrev, db.digest(linked)])
     if all(ticket[k] == v for k, v in fields.items()):
         return {'unchanged': True}
-    return db.write(db.ISSUES, fields, versions, a.apply, ticket['record_id'])
+    return store.write_issue(fields, versions, a.apply, number=ticket['工单编号'])

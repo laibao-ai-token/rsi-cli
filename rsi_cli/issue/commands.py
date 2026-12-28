@@ -1,8 +1,10 @@
 from contextlib import contextmanager
 import fcntl
+import json
 from pathlib import Path
+import time
 
-from . import feishu, recall, service as issue, templates
+from . import feishu, recall, service as issue, sync, templates
 
 
 def search(p):
@@ -75,6 +77,23 @@ def register(groups):
     content.add_argument('--ask', metavar='QUESTION', help='提出待决问题')
     p.add_argument('--reply', metavar='RECORD_ID', help='配合 --body 回复指定问题')
     command('report', '追加 JSON 报告，不代替独立验收', event=True).add_argument('--file', required=True)
+    p = cmds.add_parser('sync', help='同步本地 SQLite 工单库与飞书')
+    p.add_argument('--direction', choices=['both', 'pull', 'push'], default='both')
+    p.add_argument('--watch', action='store_true', help='按周期持续同步')
+    p.add_argument('--interval', type=int, default=900, help='--watch 的同步间隔秒数，默认 900')
+    p.set_defaults(handler=cmd_sync)
+
+
+def cmd_sync(a):
+    if not a.watch:
+        return sync.once(a.direction)
+    while True:
+        try:
+            result = sync.once(a.direction)
+        except Exception as exc:
+            result = {'ok': False, 'error': str(exc)}
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+        time.sleep(a.interval)
 
 @contextmanager
 def locked_apply(key):
