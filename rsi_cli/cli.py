@@ -1,20 +1,25 @@
 """One CLI for ticketing, isolated workspace preparation and verification."""
 import argparse
+from importlib import import_module
 import json
 import subprocess
 import sys
 
-from .issue import commands as issue
-from .workspace import commands as workspace
-from .verification import commands as verification
+COMMANDS = {
+    'issue': '.issue.commands',
+    'workspace': '.workspace.commands',
+    'verify': '.verification.commands',
+    'resource': '.resource.commands',
+}
 
 
-def parser():
-    root = argparse.ArgumentParser(prog='rsi', description='RSI：工单、工作区与验证。支持 --json。')
+def parser(group=None):
+    root = argparse.ArgumentParser(prog='rsi', description='RSI：工单、工作区、验证与资源池。支持 --json。')
     groups = root.add_subparsers(dest='group', required=True)
-    issue.register(groups)
-    workspace.register(groups)
-    verification.register(groups)
+    # Keep full help for top-level usage, load only the selected group otherwise.
+    modules = [COMMANDS[group]] if group in COMMANDS else COMMANDS.values()
+    for module in modules:
+        import_module(module, __package__).register(groups)
     return root
 
 
@@ -33,10 +38,14 @@ def main(argv=None):
     machine = '--json' in argv
     if machine:
         argv.remove('--json')
-    cmd = parser()
+    cmd = parser(argv[0] if argv else None)
     a = cmd.parse_args(argv)
     try:
-        result = a.handler(a) if hasattr(a, 'handler') else issue.run(a)
+        if hasattr(a, 'handler'):
+            result = a.handler(a)
+        else:
+            from .issue.commands import run
+            result = run(a)
         if getattr(a, 'action', None) == 'template' and a.list and not machine:
             result = chr(10).join(f"{k:16} {v['name']}" for k, v in result.items())
         print(display(result, machine))
